@@ -215,6 +215,84 @@ const looseMatch = (names, cardName) => names.some(nm => {
   return b.includes(a) || levSim(a, b.split(/[\s-]/)[0]) >= 0.6 || levSim(a, b) >= 0.6;
 });
 
+// ---------- versions d'une carte : normale, holo, reverse, 1re édition, motifs (Poké Ball…), tampons ----------
+const TP_FINISH = {
+  normal: 'normal', unlimited: 'normal', holofoil: 'holo', 'unlimited-holofoil': 'holo', unlimitedHolofoil: 'holo',
+  'reverse-holofoil': 'reverse', reverseHolofoil: 'reverse',
+  '1st-edition': 'first', '1st-edition-holofoil': 'first', '1stEdition': 'first', '1stEditionHolofoil': 'first', '1stEditionNormal': 'first',
+};
+const FINISH_ORDER = ['normal', 'holo', 'reverse', 'first'];
+const tpFinishes = tp => new Set(Object.keys(tp || {}).filter(k => tp[k] && typeof tp[k] === 'object').map(k => TP_FINISH[k]).filter(Boolean));
+const isFirstEd = s => /1re [ée]dition$|^1st[- ]edition$/i.test(s);
+
+// Renvoie [{ key, type, label?, group: 'base' | 'pattern' | 'special', pricing? }]
+//  - key : 'normal' | 'holo' | 'reverse' | 'first' | 'x:<identifiant>' (motif ou tampon)
+//  - pricing : prix propres à cette version (sinon ceux de la carte)
+// La liste simple « variants » est fausse pour les séries récentes (tout est « normal ») :
+// les prix TCGplayer, qui existent version par version, font foi quand ils sont disponibles.
+export function finishesOf(c) {
+  const main = c.pricing || {}, flags = c.variants || {};
+  const tp = tpFinishes(main.tcgplayer);
+  const details = (c.variants_detailed || []).filter(v => !/jumbo/i.test(v.size || ''));
+  // fiche pas encore remplie : une seule ligne « normal » sans aucun identifiant de produit
+  const real = details.filter(v => v.thirdParty && Object.keys(v.thirdParty).length);
+  const typeOf = v => ({ normal: 'normal', holo: 'holo', reverse: 'reverse' })[String(v.type).toLowerCase()];
+  const base = new Set(tp);
+  real.forEach(v => {
+    const stamps = v.stamp || [];
+    if (!v.foil && !stamps.length && !v.subtype && typeOf(v)) base.add(typeOf(v));
+    if (!v.foil && stamps.length && stamps.every(isFirstEd)) base.add('first');
+  });
+  if (![...base].some(k => k !== 'first')) {
+    if (flags.normal) base.add('normal');
+    if (flags.holo) base.add('holo');
+    if (flags.reverse) base.add('reverse');
+    if (!base.size) base.add('normal');
+  }
+  if (flags.firstEdition && !real.length) base.add('first');
+
+  const mainCm = main.cardmarket?.idProduct;
+  const own = v => {
+    const p = v.pricing || {}, cm = v.thirdParty?.cardmarket;
+    // même produit que la carte principale : ce n'est pas le prix de cette version
+    if (!cm || cm === mainCm || !(p.cardmarket || p.tcgplayer)) return null;
+    // produit Cardmarket commun à plusieurs versions (1re édition et « sans ombre ») : prix d'aucune des deux
+    const shared = real.filter(x => x.thirdParty.cardmarket === cm).length > 1;
+    return { ...p, ...(shared ? { cardmarket: null } : {}), own: true };
+  };
+  const out = FINISH_ORDER.filter(k => base.has(k)).map(key => {
+    const f = { key, type: key, group: 'base' };
+    if (key === 'first' && !tp.has('first')) {
+      const v = real.find(x => (x.stamp || []).length && x.stamp.every(isFirstEd));
+      f.pricing = (v && own(v)) || { own: true };
+    }
+    return f;
+  });
+  details.forEach(v => {
+    const stamps = (v.stamp || []).filter(s => !isFirstEd(s));
+    const sub = /illimit|unlimited/i.test(v.subtype || '') ? '' : v.subtype;
+    if (!v.variantId || !(v.foil || stamps.length || sub)) return;
+    const type = typeOf(v) || 'holo';
+    const nice = s => (/^[a-z0-9-]+$/.test(s) ? s.split('-').map(w => w[0].toUpperCase() + w.slice(1)).join(' ') : s);
+    const first = (v.stamp || []).some(isFirstEd) ? ['1re éd.'] : [];
+    const pattern = type === 'reverse' && v.foil && !stamps.length;
+    out.push({
+      key: `x:${v.variantId}`, type, group: pattern ? 'pattern' : 'special',
+      label: [...(v.foil ? [nice(v.foil)] : []), ...stamps.map(nice), ...(sub ? [nice(sub)] : []), ...first].join(' · '),
+      pricing: own(v) || { own: true },
+    });
+  });
+  return out;
+}
+
+// Versions d'une carte seulement (pour le classeur « versions séparées ») : une seule requête légère
+export async function cardFinishes(apiId, lang) {
+  if (isExtra(apiId)) return (await pokemon.getDetails(apiId, lang)).finishes;
+  const get = l => getJSON(`${TCGDEX}/${l}/cards/${encodeURIComponent(apiId)}`);
+  const c = (await get(lang)) || (lang !== 'en' && await get('en'));
+  return c ? finishesOf(c) : null;
+}
+
 const pokemon = {
   async search(query, { lang = 'fr', number, total, candidates = [], setId } = {}) {
     query = (query || '').trim();
@@ -328,6 +406,7 @@ const pokemon = {
       return {
         ...r, official: x.official || null, setLogo: null, artist: null, image: tcgpImg(apiId.slice(5), true),
         variantsAvailable: { normal: !!p.normal, holo: !!p.holofoil, reverse: !!p.reverseHolofoil, firstEdition: false },
+        finishes: finishesOf({ pricing: { tcgplayer: p } }),
         pricingRaw: x.prices ? { tcgplayer: { unit: 'USD', updated: extras.updated, ...p } } : null,
       };
     }
@@ -346,25 +425,31 @@ const pokemon = {
       setLogo: c.set?.logo ? `${c.set.logo}.webp` : null,
       rarity: c.rarity, artist: c.illustrator,
       image: tcgdexImg(image, 'high') || tcgpImg(alt, true), thumb: tcgdexImg(image, 'low') || tcgpImg(alt),
-      variantsAvailable: c.variants || null,
+      variantsAvailable: c.variants || null, finishes: finishesOf(c),
       pricingRaw: c.pricing || null,
     };
   },
 
   market(raw, variant) {
-    const cm = raw?.cardmarket, tp = raw?.tcgplayer;
-    const sfx = variant === 'reverse' ? '-holo' : '';
-    const g = k => num(cm?.[k + sfx]) ?? (sfx ? num(cm?.[k]) : null);
+    const cm = raw?.cardmarket, tp = raw?.tcgplayer, own = !!raw?.own;
+    const has = k => tp?.[k] && typeof tp[k] === 'object';
+    const reverseKeys = ['reverse-holofoil', 'reverseHolofoil'];
     const keys = {
-      normal: ['normal', 'holofoil', 'reverseHolofoil', 'reverse-holofoil'],
-      holo: ['holofoil', 'normal', 'reverseHolofoil'],
-      reverse: ['reverseHolofoil', 'reverse-holofoil', 'normal', 'holofoil'],
-      first: ['1stEditionHolofoil', '1st-edition-holofoil', '1stEditionNormal', '1st-edition-normal', 'holofoil', 'normal'],
+      normal: ['normal', 'unlimited', 'holofoil', 'unlimited-holofoil'],
+      holo: ['holofoil', 'unlimited-holofoil', 'normal', 'unlimited'],
+      reverse: reverseKeys,
+      first: ['1st-edition-holofoil', '1stEditionHolofoil', '1st-edition', '1stEdition', '1stEditionNormal'],
     }[variant || 'normal'] || [];
+    // Cardmarket : prix standard, ou prix « -holo » pour une reverse. Il ne sépare pas la 1re édition.
+    const noReverse = variant === 'reverse' && num(cm?.['trend-holo']) == null && !reverseKeys.some(has);
+    const sfx = !own && variant === 'reverse' && !noReverse ? '-holo' : '';
+    const g = k => (!own && variant === 'first' ? null : num(cm?.[k + sfx]) ?? (own ? num(cm?.[`${k}-holo`]) : null));
     let tpo = null;
     if (tp) {
-      for (const k of keys) if (tp[k] && typeof tp[k] === 'object') { tpo = tp[k]; break; }
-      if (!tpo) tpo = Object.values(tp).find(v => v && typeof v === 'object' && (v.marketPrice || v.midPrice)) || null;
+      const k = own ? null : (noReverse ? ['normal', 'holofoil'] : keys).find(has);
+      if (k) tpo = tp[k];
+      // version à prix propre (motif, tampon) ou carte sans version reconnue : le seul prix disponible
+      else if (own || !['reverse', 'first'].includes(variant)) tpo = Object.keys(tp).filter(x => has(x) && (own || TP_FINISH[x] !== 'first')).map(x => tp[x]).find(v => v.marketPrice || v.midPrice) || null;
     }
     return {
       eur: g('trend') ?? g('avg30') ?? g('avg'),
@@ -539,7 +624,8 @@ export function market(card) {
   if (card.game !== 'pokemon' || m.eur == null) return m;
   const drop = () => ({ ...m, cmSuspect: { trend: m.eur, low: m.low }, eur: null, low: null, avg1: null, avg7: null, avg30: null });
   // 1) certitude : une autre version de la même carte (même série) a le même produit Cardmarket
-  if (card.cmShared) return drop();
+  if (card.cmShared && !card.pricingRaw?.own) return drop();
+  if (card.pricingRaw?.own) return m; // prix propre à cette version : rien à comparer
   if (m.usd != null) {
     // 2) écart énorme avec TCGplayer (un simple écart Europe/USA reste en dessous de ×6)
     const tpEur = m.usd * usdToEur;
