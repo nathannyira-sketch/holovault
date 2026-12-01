@@ -529,7 +529,13 @@ select.input option { background: var(--bg2); }
 .scanner.flash::after { content: ''; position: absolute; inset: 0; background: #fff; animation: flash 0.25s ease-out forwards; }
 @keyframes flash { from { opacity: 0.7; } to { opacity: 0; } }
 .scan-mask { position: absolute; inset: 0; display: grid; place-items: center; padding-bottom: 90px; pointer-events: none; }
-.scan-guide { position: relative; width: min(74vw, 50vh * 63 / 88, 360px); aspect-ratio: 63 / 88; border-radius: 16px; box-shadow: 0 0 0 100vmax rgba(5, 5, 15, 0.55); }
+.tap-focus { position: absolute; inset: 0; }
+.tap-focus i { position: fixed; width: 64px; height: 64px; margin: -32px 0 0 -32px; border: 2px solid var(--accent); border-radius: 14px; pointer-events: none; animation: tapFocus 0.7s ease-out forwards; }
+@keyframes tapFocus { from { transform: scale(1.5); opacity: 0; } 35% { opacity: 1; } to { transform: scale(1); opacity: 0; } }
+.zoom-btn { position: absolute; right: 18px; bottom: calc(var(--tab-h) + var(--safe-b) + 146px); min-width: 46px; height: 38px; padding: 0 10px; border-radius: 99px; font-weight: 700; font-size: 13.5px; background: rgba(10, 10, 28, 0.7); border: 1px solid rgba(255, 255, 255, 0.25); }
+.zoom-btn[hidden] { display: none; }
+.scan-guide.ready .c { border-color: var(--good); }
+.scan-guide { --ratio: calc(63 / 88); position: relative; width: min(74vw, 50vh * var(--ratio), 360px); aspect-ratio: var(--ratio); border-radius: 16px; box-shadow: 0 0 0 100vmax rgba(5, 5, 15, 0.55); }
 .scan-guide .c { position: absolute; width: 34px; height: 34px; border: 4px solid var(--accent); }
 .scan-guide .tl { top: -3px; left: -3px; border-right: 0; border-bottom: 0; border-radius: 16px 0 0 0; }
 .scan-guide .tr { top: -3px; right: -3px; border-left: 0; border-bottom: 0; border-radius: 0 16px 0 0; }
@@ -538,8 +544,10 @@ select.input option { background: var(--bg2); }
 .zone { position: absolute; border: 1.5px dashed rgba(255, 255, 255, 0.45); border-radius: 6px; }
 .zone.name { left: 3%; top: 2%; width: 74%; height: 10%; }
 .zone.num { left: 0; top: 87.5%; width: 100%; height: 12.5%; }
-.zone.num.mtg { width: 55%; top: 89%; height: 11%; }
-.zone.num.yugioh { left: 40%; top: 69%; width: 60%; height: 7.5%; }
+.zone.pass { display: none; }
+.zone.name.yugioh { left: 4.5%; top: 2.8%; width: 79%; height: 8%; }
+.zone.num.yugioh { left: 50%; top: 70%; width: 46%; height: 5.5%; }
+.zone.pass.yugioh { display: block; left: 1.5%; top: 94%; width: 31%; height: 5.5%; }
 .scan-line { position: absolute; left: 6%; right: 6%; height: 2px; top: 10%; background: linear-gradient(90deg, transparent, var(--accent3), transparent); box-shadow: 0 0 14px var(--accent3); animation: scanline 2.4s ease-in-out infinite; }
 @keyframes scanline { 50% { top: 88%; } }
 .scan-top { position: absolute; top: calc(var(--safe-t) + 12px); left: 16px; right: 16px; display: flex; justify-content: center; }

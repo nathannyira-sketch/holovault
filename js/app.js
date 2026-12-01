@@ -1,5 +1,8 @@
 import { db } from './db.js';
-import { providers, market, fetchRate, marketLinks, GAMES, listSets, correctNames, warmDictionary, setCards, normNum, setRate, isPromoSet } from './api.js';
+import { providers, market, fetchRate, marketLinks, GAMES, listSets, correctNames, warmDictionary, setCards, normNum, setRate, isPromoSet, PLAYABLE } from './api.js';
+import { identify } from './identify.js';
+import { warmCatalog, sameYgoCode } from './catalog.js';
+import { RATIO } from './rectify.js';
 import { visualScores } from './match.js';
 import * as scanner from './scanner.js';
 import { t, setLang, getLang } from './i18n.js';
@@ -737,13 +740,14 @@ async function renderScan() {
   view.innerHTML = `
   <section class="scanner">
     <video id="video" playsinline muted autoplay></video>
-    <div class="scan-mask"><div class="scan-guide" id="guide">
+    <div class="tap-focus" id="tap-focus"></div>
+    <div class="scan-mask"><div class="scan-guide ${g}" id="guide" style="--ratio:${RATIO[g]}">
       <i class="c tl"></i><i class="c tr"></i><i class="c bl"></i><i class="c br"></i>
-      <div class="zone name"></div><div class="zone num ${g}"></div>
+      <div class="zone name ${g}"></div><div class="zone num ${g}"></div><div class="zone pass ${g}"></div>
       <div class="scan-line"></div>
     </div></div>
     <div class="scan-top">
-      <div class="seg glass" id="game-seg">${Object.keys(GAMES).map(k => `<button data-g="${k}" class="${g === k ? 'on' : ''}">${GAMES[k].label}</button>`).join('')}</div>
+      <div class="seg glass" id="game-seg">${PLAYABLE.map(k => `<button data-g="${k}" class="${g === k ? 'on' : ''}">${GAMES[k].label}</button>`).join('')}</div>
       <div id="lock-slot">${setLockChip()}</div>
     </div>
     <div class="scan-hint" id="hint">${t('scanHint')}</div>
@@ -752,16 +756,18 @@ async function renderScan() {
       <button class="shutter" id="shutter" aria-label="${t('capture')}"><span></span></button>
       <button class="round-btn" id="torch" aria-label="torch">${icon('bolt')}</button>
     </div>
+    <button class="zoom-btn glass" id="zoom" aria-label="${t('zoom')}" hidden>1×</button>
     <button class="manual-btn glass" id="manual">${icon('search')}${t('manualSearch')}</button>
     <div class="scan-busy" id="busy" hidden><div class="spinner"></div><div id="busy-text">${t('analyzing')}</div></div>
   </section>`;
 
   const video = $('#video');
   scanner.warmup();
-  warmDictionary(g, S.settings.cardLang);
+  warmCatalog(g);
   try {
     await scanner.startCamera(video);
     if (!scanner.hasTorch()) $('#torch').classList.add('disabled');
+    setupCameraTools(video);
   } catch (e) {
     $('.scanner').classList.add('no-cam');
     $('#hint').innerHTML = `${icon('info')} ${t(location.protocol === 'https:' || location.hostname === 'localhost' ? 'cameraError' : 'cameraHttps')}`;
@@ -772,9 +778,11 @@ async function renderScan() {
   $$('#game-seg button').forEach(b => b.onclick = () => {
     S.settings.game = b.dataset.g; saveSettings();
     $$('#game-seg button').forEach(x => x.classList.toggle('on', x === b));
-    $('.zone.num').className = `zone num ${b.dataset.g}`;
+    $('#guide').className = `scan-guide ${b.dataset.g}`;
+    $('#guide').style.setProperty('--ratio', RATIO[b.dataset.g]);
+    ['name', 'num', 'pass'].forEach(z => { $(`.zone.${z}`).className = `zone ${z} ${b.dataset.g}`; });
     $('#lock-slot').innerHTML = setLockChip(); bindLock();
-    warmDictionary(b.dataset.g, S.settings.cardLang);
+    warmCatalog(b.dataset.g);
   });
   let torchOn = false;
   $('#torch').onclick = async () => { torchOn = !torchOn; if (await scanner.setTorch(torchOn)) $('#torch').classList.toggle('on', torchOn); };
@@ -785,9 +793,11 @@ async function renderScan() {
     shooting = true;
     let canvas;
     try {
+      $('#hint').dataset.busy = '1';
       $('#hint').textContent = t('holdStill');
       canvas = await scanner.captureBest(video, $('#guide'));
     } catch { shooting = false; return toast(t('cameraNotReady'), 'warn'); }
+    delete $('#hint').dataset.busy;
     $('#hint').textContent = t('scanHint');
     $('.scanner').classList.add('flash');
     setTimeout(() => $('.scanner')?.classList.remove('flash'), 250);
@@ -798,15 +808,85 @@ async function renderScan() {
     const f = e.target.files[0];
     if (!f) return;
     e.target.value = '';
-    analyze(await scanner.fileToCanvas(f));
+    // photo importée : la carte peut être plus petite ou remplir toute l'image
+    analyze(await scanner.fileToCanvas(f), { margin: 0.08, slack: 0.2, guides: [0, 0.08, 0.16] });
   };
 }
 
-async function analyze(canvas) {
+// Zoom, mise au point au toucher et conseils en direct (lumière, reflet, netteté)
+function setupCameraTools(video) {
+  const zoom = scanner.zoomRange();
+  const btn = $('#zoom');
+  if (zoom && zoom.max >= 1.5) {
+    const steps = [1, 1.5, 2].filter(z => z >= zoom.min && z <= zoom.max);
+    let z = steps.includes(S.settings.zoom) ? S.settings.zoom : steps[0];
+    const apply = () => { scanner.setZoom(z); btn.textContent = `${String(z).replace('.', getLang() === 'fr' ? ',' : '.')}×`; };
+    btn.hidden = steps.length < 2;
+    btn.onclick = () => { z = steps[(steps.indexOf(z) + 1) % steps.length]; S.settings.zoom = z; saveSettings(); apply(); };
+    apply();
+  }
+  $('#tap-focus').onclick = e => {
+    const dot = document.createElement('i');
+    dot.style.left = `${e.clientX}px`; dot.style.top = `${e.clientY}px`;
+    e.currentTarget.appendChild(dot);
+    setTimeout(() => dot.remove(), 700);
+    scanner.focusAt(video, e.clientX, e.clientY);
+  };
+  let last = '';
+  const timer = setInterval(() => {
+    if (!video.isConnected) return clearInterval(timer);
+    const hint = $('#hint');
+    if (document.hidden || sheets.length || !$('#busy')?.hidden || hint.dataset.busy || !video.videoWidth) return;
+    const tip = scanner.checkFrame(video, $('#guide'));
+    $('#guide').classList.toggle('ready', tip === 'ok');
+    if (tip !== last) hint.textContent = t(tip === 'ok' ? 'tipOk' : tip ? `tip_${tip}` : 'scanHint');
+    last = tip;
+  }, 700);
+}
+
+// Cartes de la série Yu-Gi-Oh! épinglée (pour limiter la recherche à cette série)
+async function lockedYgoCards(lock) {
+  if (!lock) return undefined;
+  const all = await setCards('yugioh', 'en', { set: lock.id }).catch(() => []);
+  return all.length ? new Set(all.map(c => String(c.apiId))) : undefined;
+}
+
+async function analyze(canvas, opts = {}) {
   const busy = $('#busy'), txt = $('#busy-text');
-  const game = S.settings.game, lock = lockedSet(game);
+  const game = S.settings.game, lock = lockedSet(game), lang = S.settings.cardLang;
   busy.hidden = false;
+  txt.textContent = t('analyzing');
   navigator.vibrate?.(25);
+  await sleep(30); // laisse l'écran d'attente s'afficher avant le calcul
+  const onProgress = m => {
+    if (m.status !== 'recognizing text' && m.progress != null) txt.textContent = `${t('loadingOcr')} ${Math.round(m.progress * 100)} %`;
+  };
+  try {
+    if (txt) txt.textContent = t('matchingNames');
+    const r = await identify(canvas, game, {
+      lang, setId: game === 'pokemon' ? lock?.id : undefined, allow: game === 'yugioh' ? await lockedYgoCards(lock) : undefined,
+      ...opts, onProgress, onStep: i => { txt.textContent = `${t('analyzing')} ${i}`; },
+    });
+    busy.hidden = true;
+    const top = r.results[0];
+    if (top) {
+      const next = r.results.find(x => x.apiId !== top.apiId);
+      top.best = top.score > 5 && (!next || top.score - next.score > 0.3);
+      return openSearch({
+        game, query: top.name, number: r.read.label || r.read.number || '', total: r.read.total || '', preset: r.results,
+        debug: r.read.debug, raw: r.read.name, photo: scanner.thumbnail(r.rect, 360), fromScan: true,
+      });
+    }
+  } catch (e) {
+    console.warn('identify', e); // catalogue indisponible (1re utilisation hors ligne…) : ancienne méthode
+  }
+  return analyzeText(canvas, game, lock);
+}
+
+// Ancienne méthode, en secours : lecture du texte seule
+async function analyzeText(canvas, game, lock) {
+  const busy = $('#busy'), txt = $('#busy-text');
+  busy.hidden = false;
   const photo = scanner.thumbnail(canvas, 360);
   let res = {};
   try {
@@ -834,7 +914,7 @@ async function analyze(canvas) {
 
 // ---------------------------------------------------------------- RECHERCHE
 function openSearch(o = {}) {
-  let game = o.game || S.settings.game;
+  let game = PLAYABLE.includes(o.game) ? o.game : S.settings.game;
   let lang = S.settings.cardLang;
   let setId = lockedSet(game)?.id || '';
   let runId = 0;
@@ -852,7 +932,7 @@ function openSearch(o = {}) {
       <p class="muted small">${t('debugHelp')} · ${esc(o.debug.size)} px</p>
       ${[...o.debug.top, ...o.debug.bottom].map(d => `<figure><img src="${d.img}" alt=""><figcaption>${esc(d.mode)} : ${esc(d.text.replace(/\s+/g, ' ').trim().slice(0, 140)) || '∅'}</figcaption></figure>`).join('')}
     </details>` : ''}
-    <div class="seg" id="s-game">${Object.keys(GAMES).map(k => `<button type="button" data-g="${k}" class="${game === k ? 'on' : ''}">${GAMES[k].label}</button>`).join('')}</div>
+    <div class="seg" id="s-game">${PLAYABLE.map(k => `<button type="button" data-g="${k}" class="${game === k ? 'on' : ''}">${GAMES[k].label}</button>`).join('')}</div>
     <div class="set-row">
       <label class="set-select">${icon('cards')}<select id="s-set"><option value="">${t('allSets')}</option></select></label>
       <button type="button" class="icon-btn lock-btn" id="s-lock" aria-label="${t('lockSet')}" title="${t('lockSet')}">${icon('pin')}</button>
@@ -931,6 +1011,8 @@ function openSearch(o = {}) {
     out.innerHTML = Array(5).fill('<div class="result skeleton"><div></div><div></div></div>').join('');
     // tant que l'utilisateur n'a pas retouché le nom lu, on essaie aussi les autres mots lus sur la carte
     const candidates = q === (o.query || '') ? (o.candidates || []) : [];
+    // résultat du scan affiché tel quel, tant que rien n'a été modifié dans la recherche
+    if (o.preset && id === 1 && game === o.game) { list = o.preset; draw(); return; }
     let res = [];
     try {
       res = await providers[game].search(q, { lang, number: num, total: o.total, candidates, setId });
@@ -999,6 +1081,13 @@ function defaultVariant(d) {
   return 'normal';
 }
 
+// Un même code peut exister en plusieurs raretés : on retrouve l'impression par code ET rareté
+function printingIndex(c) {
+  const same = p => p.code === c.number || sameYgoCode(p.code, c.number);
+  const i = c.printings.findIndex(p => same(p) && p.rarity === c.rarity);
+  return i >= 0 ? i : c.printings.findIndex(same);
+}
+
 function fieldsHTML(c, { isNew } = {}) {
   const variants = c.game === 'yugioh' ? ['normal'] : VARIANTS.filter(v => c.game !== 'mtg' || v === 'normal' || v === 'holo');
   return `
@@ -1012,8 +1101,9 @@ function fieldsHTML(c, { isNew } = {}) {
       <div class="seg small" data-field="variant">${variants.map(v => `<button type="button" data-v="${v}" class="${(c.variant || 'normal') === v ? 'on' : ''}">${t(c.game === 'mtg' && v === 'holo' ? 'var_foil' : 'var_' + v)}</button>`).join('')}</div>
     </div>` : ''}
     ${c.printings?.length > 1 ? `<div class="field">
+      ${isNew && c.printUnsure ? `<div class="v-warn print-warn">${icon('info')}<div><b>${t('printUnsureTitle')}</b><span>${t('printUnsureText')}</span></div></div>` : ''}
       <label>${t('printing')}</label>
-      <select data-field="printing" class="input">${c.printings.map(p => `<option value="${esc(p.code)}" ${p.code === c.number ? 'selected' : ''}>${esc(p.code)} — ${esc(p.rarity || '')} (${esc(p.set)})</option>`).join('')}</select>
+      <select data-field="printing" class="input">${c.printings.map((p, i) => `<option value="${i}" ${i === printingIndex(c) ? 'selected' : ''}>${esc(p.code)} — ${esc(p.rarity || '')} (${esc(p.set)})</option>`).join('')}</select>
     </div>` : ''}
     <div class="field">
       <label>${t('condition')}</label>
@@ -1058,7 +1148,9 @@ function bindFields(root, c, onChange) {
       const f = inp.dataset.field;
       let v = inp.value;
       if (f === 'printing') {
-        const p = c.printings.find(x => x.code === v);
+        const p = c.printings[+v];
+        c.printUnsure = false;
+        $('.print-warn', root)?.remove();
         if (p) { c.number = p.code; c.set = p.set; c.rarity = p.rarity; c.setId = p.code.split('-')[0]; c.pricingRaw = { ...c.pricingRaw, set_price: p.price }; }
       } else if (f === 'purchase') c.purchase = v === '' ? null : +v;
       else if (f === 'customValue') { c.customValue = v === '' ? null : +v; c.customCur = S.settings.currency; }
@@ -1190,7 +1282,7 @@ async function openAdd(r, { photo, list } = {}) {
   catch (e) { body.innerHTML = `<p class="error center">${t('networkError')}</p>`; return; }
   const c = { uid: newId(), ...d, qty: 1, condition: 'NM', variant: defaultVariant(d), list: list || 'collection', purchase: null, addedAt: Date.now(), photo: photo || null, history: [] };
 
-  const owned = () => S.cards.find(x => x.game === c.game && x.apiId === c.apiId && (x.variant || 'normal') === c.variant && x.condition === c.condition && (x.list || 'collection') === c.list && x.number === c.number);
+  const owned = () => S.cards.find(x => x.game === c.game && x.apiId === c.apiId && (x.variant || 'normal') === c.variant && x.condition === c.condition && (x.list || 'collection') === c.list && normNum(x.number) === normNum(c.number) && (c.game !== 'yugioh' || x.rarity === c.rarity));
   let pricierFlag = false; // une version plus chère existe et l'utilisateur garde celle-ci
   const render = () => {
     body.innerHTML = `
@@ -1323,7 +1415,7 @@ function openCard(id, { review = false } = {}) {
     $('#c-refresh', body).onclick = async e => {
       const b = e.currentTarget; b.classList.add('loading');
       try {
-        const d = await providers[c.game].getDetails(c.apiId, c.lang, { setCode: c.number });
+        const d = await providers[c.game].getDetails(c.apiId, c.lang, { setCode: c.number, rarity: c.rarity });
         c.pricingRaw = d.pricingRaw; c.priceUpdated = Date.now();
         pushHistory(c); await saveCard(c); dirty = true;
         $('#price', body).innerHTML = priceHTML(c);
@@ -1586,7 +1678,7 @@ function renderSettings() {
       <div class="set-item"><div><b>${t('appLanguage')}</b></div>${seg('uiLang', s.uiLang, [['fr', 'Français'], ['en', 'English']])}</div>
       <div class="set-item"><div><b>${t('cardLanguage')}</b><p class="muted small">${t('cardLanguageHelp')}</p></div>${seg('cardLang', s.cardLang, [['fr', 'FR'], ['en', 'EN']])}</div>
       <div class="set-item"><div><b>${t('currency')}</b><p class="muted small">1 USD = ${s.rate.toFixed(3)} EUR</p></div>${seg('currency', s.currency, [['EUR', '€ EUR'], ['USD', '$ USD']])}</div>
-      <div class="set-item"><div><b>${t('defaultGame')}</b></div>${seg('game', s.game, Object.keys(GAMES).map(k => [k, GAMES[k].short]))}</div>
+      <div class="set-item"><div><b>${t('defaultGame')}</b></div>${seg('game', s.game, PLAYABLE.map(k => [k, GAMES[k].short]))}</div>
       <div class="set-item"><div><b>${t('condAdjust')}</b><p class="muted small">${t('condAdjustHelp')}</p></div>${toggle('condAdjust', s.condAdjust)}</div>
       <div class="set-item"><div><b>${t('autoRefresh')}</b><p class="muted small">${t('autoRefreshHelp')}</p></div>${toggle('autoRefresh', s.autoRefresh)}</div>
     </section>
@@ -1695,10 +1787,10 @@ async function refreshAll(silent = false) {
   let ok = 0, i = 0;
   for (const c of S.cards) {
     i++;
-    const key = `${c.game}|${c.apiId}|${c.lang}|${c.number}`;
+    const key = `${c.game}|${c.apiId}|${c.lang}|${c.number}|${c.game === 'yugioh' ? c.rarity : ''}`;
     try {
       if (!cache.has(key)) {
-        cache.set(key, providers[c.game].getDetails(c.apiId, c.lang, { setCode: c.number }));
+        cache.set(key, providers[c.game].getDetails(c.apiId, c.lang, { setCode: c.number, rarity: c.rarity }));
         await sleep(c.game === 'mtg' ? 110 : 40);
       }
       const d = await cache.get(key);
@@ -1766,6 +1858,7 @@ async function init() {
     S.cards = (await db.all()) || [];
     S.valueHistory = (await db.getMeta('valueHistory')) || [];
   } catch (e) { console.error(e); }
+  if (!PLAYABLE.includes(S.settings.game)) S.settings.game = 'pokemon';
   setRate(S.settings.rate);
   // Correctif des prix (v2) : les valeurs ont changé, on refait la vérification des versions
   // (sauf pour les cartes que tu as confirmées toi-même)

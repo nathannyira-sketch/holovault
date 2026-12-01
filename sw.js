@@ -1,11 +1,13 @@
 // Service worker : appli utilisable hors ligne + cache des images de cartes
-const VERSION = 'holovault-v10';
+const VERSION = 'holovault-v11';
 const SHELL = [
   './', './index.html', './css/styles.css', './manifest.webmanifest',
-  './js/app.js', './js/api.js', './js/db.js', './js/i18n.js', './js/icons.js', './js/charts.js', './js/scanner.js', './js/match.js', './data/extras.json',
+  './js/app.js', './js/api.js', './js/db.js', './js/i18n.js', './js/icons.js', './js/charts.js', './js/scanner.js', './js/match.js',
+  './js/text.js', './js/catalog.js', './js/rectify.js', './js/identify.js', './data/extras.json',
   './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png',
 ];
 const IMG_CACHE = 'holovault-img-v2';
+const DATA_CACHE = 'holovault-data-v1'; // catalogues de reconnaissance (quelques Mo), gardés d'une version à l'autre
 const IMG_MAX = 2500; // nombre max d'images gardées
 // Hôtes qui autorisent le CORS : on les télécharge en mode « cors » pour obtenir une réponse lisible.
 // (Une réponse « opaque » compte pour ~7 Mo dans le quota du navigateur : quelques centaines
@@ -21,7 +23,7 @@ self.addEventListener('install', e => {
 
 self.addEventListener('activate', e => {
   // supprime les anciens caches, dont l'ancien cache d'images rempli de réponses opaques
-  e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k !== VERSION && k !== IMG_CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim()));
+  e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => ![VERSION, IMG_CACHE, DATA_CACHE].includes(k)).map(k => caches.delete(k)))).then(() => self.clients.claim()));
 });
 
 let puts = 0;
@@ -42,7 +44,22 @@ self.addEventListener('fetch', e => {
     e.respondWith((async () => {
       const cache = await caches.open(VERSION);
       // catalogue complémentaire (cartes et prix) : toujours la dernière version si le réseau répond
-      if (url.pathname.endsWith('/data/extras.json')) {
+      // Catalogues de reconnaissance : l'adresse contient leur version (?v=…), on ne retélécharge que s'ils changent
+      if (/\/data\/index-\w+\.(json|bin)$/.test(url.pathname) && url.search) {
+        const store = await caches.open(DATA_CACHE);
+        const known = await store.match(req.url);
+        if (known) return known;
+        const res = await fetch(req.url);
+        if (res.ok) {
+          const copy = res.clone();
+          e.waitUntil((async () => {
+            for (const k of await store.keys()) if (new URL(k.url).pathname === url.pathname) await store.delete(k);
+            await store.put(req.url, copy);
+          })());
+        }
+        return res;
+      }
+      if (/\/data\/(extras|index-meta)\.json$/.test(url.pathname)) {
         try {
           const res = await fetch(req, { cache: 'no-cache' });
           if (res.ok) { cache.put(req, res.clone()); return res; }

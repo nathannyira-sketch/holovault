@@ -1,14 +1,14 @@
 # HoloVault — scanner & coffre-fort de cartes à collectionner
 
-Application web installable sur téléphone (PWA) : **Pokémon**, **Magic** et **Yu-Gi-Oh!**.
+Application web installable sur téléphone (PWA) : **Pokémon** et **Yu-Gi-Oh!**.
 Aucune inscription, aucun serveur : la collection reste **uniquement sur ton téléphone**.
 
 ## Fonctionnalités
 
 | | |
 |---|---|
-| 📷 **Scanner** | Cadre-guide, flash, import depuis la galerie. Lecture du nom + numéro (ex. `051/064`) directement sur le téléphone (OCR), puis identification de la bonne carte. |
-| 🧠 **Identification** | Meilleure image parmi 4 prises (netteté), 3 lectures croisées, correction des mots lus avec le dictionnaire des vrais noms de cartes, puis comparaison visuelle photo ↔ cartes pour trouver la bonne édition. |
+| 📷 **Scanner** | Cadre adapté à chaque jeu, conseils en direct (flou, reflet, trop sombre), zoom, mise au point au toucher, flash, import depuis la galerie. |
+| 🧠 **Identification** | Meilleure image parmi 5 prises, carte détectée et redressée, illustration comparée à tout le catalogue (20 000 cartes Pokémon, 14 800 illustrations Yu-Gi-Oh!), puis numéro, code ou nom. Fonctionne même si le texte est illisible. Yu-Gi-Oh! : codes français (`LDS2-FR015`) et numéro à 8 chiffres reconnus. |
 | 📌 **Série épinglée** | Choisis une série dans le menu et épingle-la : les scans suivants cherchent dedans (idéal pour ranger un booster ou un classeur). Même si le nom est illisible, la photo est comparée à toutes les cartes de la série. |
 | 🔎 **Recherche manuelle** | Par nom (FR ou EN), numéro et **série** (menu déroulant groupé par génération), ou parcours complet d'une série. |
 | 💶 **Prix du marché** | Cardmarket (€ : tendance, plus bas, moyennes 24 h / 7 j / 30 j) et TCGplayer ($). Verdict « en hausse / en baisse / stable », liens Cardmarket, TCGplayer et ventes eBay terminées. |
@@ -59,7 +59,9 @@ Puis **installe-la** :
 
 ## Sources de données (gratuites, sans clé)
 - Pokémon : [TCGdex](https://tcgdex.dev) — prix Cardmarket & TCGplayer
-- Magic : [Scryfall](https://scryfall.com/docs/api)
+- Reconnaissance : `data/index-*.json` et `.bin` (noms, codes et empreinte visuelle de chaque carte), générés par
+  `tools/build_index.py` (tâche GitHub). Tout se compare sur le téléphone, la photo n'est jamais envoyée.
+- Magic n'est plus proposé ; les cartes Magic déjà enregistrées restent visibles (prix : [Scryfall](https://scryfall.com/docs/api)).
 - Yu-Gi-Oh! : [YGOPRODeck](https://ygoprodeck.com/api-guide/)
 - Taux de change : Frankfurter (BCE)
 
@@ -81,7 +83,10 @@ index.html            coquille de l'appli + barre d'onglets
 css/styles.css        thème sombre holographique
 js/app.js             écrans, logique, analyse
 js/api.js             recherche & prix (TCGdex, Scryfall, YGOPRODeck)
-js/scanner.js         caméra + OCR (Tesseract.js)
+js/scanner.js         caméra + lecture du texte (Tesseract.js)
+js/rectify.js         détection des bords et redressement de la carte
+js/catalog.js         catalogue de reconnaissance (noms, codes, empreintes)
+js/identify.js        identification : image + numéro/code + nom
 js/db.js              stockage local (IndexedDB)
 js/charts.js          graphiques SVG
 js/i18n.js            textes FR / EN

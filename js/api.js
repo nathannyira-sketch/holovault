@@ -3,6 +3,7 @@
 //  - Magic   : Scryfall (prix Cardmarket € et TCGplayer $)
 //  - Yu-Gi-Oh: YGOPRODeck (prix Cardmarket € et TCGplayer $)
 import { db } from './db.js';
+import { loadCatalog, parseYgoCode, sameYgoCode, ygoByCode, searchYgoNames, ygoName } from './catalog.js';
 
 const TCGDEX = 'https://api.tcgdex.net/v2';
 const SCRY = 'https://api.scryfall.com';
@@ -14,6 +15,10 @@ export const GAMES = {
   yugioh: { label: 'Yu-Gi-Oh!', short: 'YGO', color: '#fb7185' },
 };
 
+// Jeux proposés (scanner, recherche, réglages). Magic n'est plus proposé, mais les cartes
+// Magic déjà enregistrées restent visibles avec leur prix : aucune carte n'est supprimée.
+export const PLAYABLE = ['pokemon', 'yugioh'];
+
 async function getJSON(url) {
   const r = await fetch(url, { headers: { Accept: 'application/json' } });
   if (r.status === 404 || r.status === 400) return null;
@@ -22,7 +27,12 @@ async function getJSON(url) {
 }
 
 const num = v => (v === null || v === undefined || v === '' || isNaN(+v) || +v === 0 ? null : +v);
-export const normNum = s => String(s ?? '').trim().toUpperCase().replace(/^0+(?=\w)/, '');
+export const normNum = s => {
+  const ygo = parseYgoCode(s); // LDS2-FR015 et LDS2-EN015 : même emplacement dans le classeur
+  return ygo ? `${ygo.prefix}-${ygo.num}` : String(s ?? '').trim().toUpperCase().replace(/^0+(?=\w)/, '');
+};
+// Code tel qu'imprimé dans la langue de la carte
+export const ygoCodeFor = (code, lang) => (lang === 'fr' ? String(code || '').replace(/-EN(?=[A-Z]?\d)/, '-FR') : code);
 
 // --- similarité de texte (pour classer les résultats d'OCR) ---
 const fold = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
@@ -442,6 +452,22 @@ const yugioh = {
       return rank(out, { query, number }).slice(0, 300);
     }
     const code = String(number || '').toUpperCase().replace(/\s/g, '');
+    // Catalogue local : codes de toutes les langues, noms FR et EN mélangés, fautes de frappe tolérées
+    const cat = await loadCatalog('yugioh').catch(() => null);
+    if (cat) {
+      const result = (id, hit) => ({
+        game: 'yugioh', apiId: id, lang, name: ygoName(cat, id, lang), altName: cat.info[id][0],
+        number: hit ? code : '', set: '', thumb: ygoImg(id, true), extra: { setCode: hit ? code : null }, numMatch: hit,
+      });
+      const typed = parseYgoCode(code) ? code : parseYgoCode(query) ? query.toUpperCase() : /^\d{6,8}$/.test(code) ? code : query;
+      const hits = new Set([...ygoByCode(cat, code), ...ygoByCode(cat, query)]);
+      const pass = cat.ids.get(String(+String(typed).replace(/\s/g, '')));
+      if (pass) hits.add(pass);
+      const named = query && !parseYgoCode(query) ? searchYgoNames(cat, query, 80).filter(id => !hits.has(id)) : [];
+      const all = [...[...hits].map(id => result(id, true)), ...named.map(id => result(id, false))].filter(r => r.name);
+      all.forEach((r, i) => { r.score = (r.numMatch ? 12 : 8) - i * 0.01; if (r.numMatch && !parseYgoCode(code)) { r.number = ''; r.extra = {}; } });
+      return all.slice(0, 80);
+    }
     if (SETCODE.test(code)) {
       const s = await getJSON(`${YGO}/cardsetsinfo.php?setcode=${encodeURIComponent(code)}`).catch(() => null);
       if (s?.id) out.push({
@@ -471,13 +497,16 @@ const yugioh = {
     const c = d?.data?.[0];
     if (!c) throw new Error('not found');
     const sets = c.card_sets || [];
-    const s = sets.find(x => x.set_code === extra?.setCode) || sets[0];
+    // même impression quelle que soit la langue du code (LDS2-FR015 = LDS2-EN015), puis même rareté
+    const same = sets.filter(x => x.set_code === extra?.setCode || sameYgoCode(x.set_code, extra?.setCode));
+    const s = same.find(x => x.set_rarity === extra?.rarity) || same[0] || sets[0];
+    const art = c.card_images?.find(i => String(i.id) === String(extra?.imageId)) || c.card_images?.[0];
     return {
       game: 'yugioh', apiId: String(c.id), lang, name: c.name,
-      number: s?.set_code || '', set: s?.set_name || c.type, setId: s?.set_code?.split('-')[0] || null,
+      number: ygoCodeFor(s?.set_code || '', lang), printUnsure: !same.length && sets.length > 1, set: s?.set_name || c.type, setId: s?.set_code?.split('-')[0] || null,
       rarity: s?.set_rarity || null, artist: null,
-      image: c.card_images?.[0]?.image_url || ygoImg(c.id), thumb: c.card_images?.[0]?.image_url_small || ygoImg(c.id, true),
-      printings: sets.map(x => ({ code: x.set_code, set: x.set_name, rarity: x.set_rarity, price: x.set_price })),
+      image: art?.image_url || ygoImg(c.id), thumb: art?.image_url_small || ygoImg(c.id, true),
+      printings: sets.map(x => ({ code: ygoCodeFor(x.set_code, lang), set: x.set_name, rarity: x.set_rarity, price: x.set_price })),
       pricingRaw: { ...(c.card_prices?.[0] || {}), set_price: s?.set_price },
     };
   },
