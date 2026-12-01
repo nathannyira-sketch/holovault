@@ -1,5 +1,5 @@
 // Service worker : appli utilisable hors ligne + cache des images de cartes
-const VERSION = 'holovault-v15';
+const VERSION = 'holovault-v16';
 const SHELL = [
   './', './index.html', './css/styles.css', './manifest.webmanifest',
   './js/app.js', './js/api.js', './js/db.js', './js/i18n.js', './js/icons.js', './js/charts.js', './js/scanner.js', './js/match.js',
@@ -82,10 +82,13 @@ self.addEventListener('fetch', e => {
     const hit = await cache.match(req.url);
     if (hit) return hit;
     let res;
+    // Serveur d'images TCGplayer muet depuis 8 s : on rend la main, la page essaie alors l'autre serveur
+    const slow = url.hostname === 'tcgplayer-cdn.tcgplayer.com' ? new Promise(r => setTimeout(r, 8000, Response.error())) : null;
+    const first = p => (slow ? Promise.race([p, slow]) : p);
     if (cors) {
-      try { res = await fetch(req.url, { mode: 'cors', credentials: 'omit', cache: 'reload' }); } catch { res = null; }
+      try { res = await first(fetch(req.url, { mode: 'cors', credentials: 'omit', cache: 'reload' })); } catch { res = null; }
     }
-    if (!res) res = await fetch(req);
+    if (!res) res = await first(fetch(req));
     if (res.ok && res.type !== 'opaque') { // jamais de réponse opaque en cache
       cache.put(req.url, res.clone());
       if (++puts % 200 === 0) e.waitUntil(trim());

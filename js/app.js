@@ -306,6 +306,24 @@ function cardVisual(c, cls = '') {
     <div class="shine"></div><div class="glare"></div>
   </div>`;
 }
+// Image qui ne se charge pas : on réessaie avant de l'abandonner. Les images TCGplayer (promos, McDonald's…)
+// existent aussi sur un second serveur, avec le même identifiant de produit.
+// Écoute en phase de capture : passe avant les « onerror » des images, qui ne s'exécutent qu'en dernier recours.
+document.addEventListener('error', e => {
+  const im = e.target;
+  if (im?.tagName !== 'IMG' || !navigator.onLine) return;
+  if (!/tcgplayer\.com|assets\.tcgdex\.net|images\.ygoprodeck\.com|cards\.scryfall\.io/.test(im.src)) return;
+  const n = +im.dataset.try || 0;
+  const first = im.dataset.first || im.src;
+  const tcgp = first.match(/tcgplayer-cdn\.tcgplayer\.com\/product\/(\d+)_(\w+)\.jpg/);
+  if (n > (tcgp ? 1 : 0)) return; // toutes les solutions ont échoué
+  e.stopImmediatePropagation();
+  im.dataset.first = first;
+  im.dataset.try = n + 1;
+  if (tcgp && !n) im.src = `https://product-images.tcgplayer.com/${tcgp[2] === '200w' ? 'fit-in/437x437/' : ''}${tcgp[1]}.jpg`;
+  else setTimeout(() => { if (im.isConnected) im.src = first; }, 2000);
+}, true);
+
 function thumbImg(src, alt = '') {
   return `<div class="ph"></div>${src ? `<img src="${esc(src)}" alt="${esc(alt)}" loading="lazy" decoding="async" onerror="this.remove()">` : ''}`;
 }
@@ -886,10 +904,10 @@ function renderBinder(box, g) {
       const src = $('img', el)?.getAttribute('src') || '';
       if (el.dataset.uid) {
         const c = uids.get(el.dataset.uid);
-        return { ...fanItem(c), thumb: src, qty: +el.dataset.q || 1, vers: c.game === 'yugioh' ? versionText(owned.get(slotKey(c)), all?.[el.dataset.r]?.versions) : '' };
+        return { ...fanItem(c), thumb: src || cardSrc(c) || all?.[el.dataset.r]?.thumb, qty: +el.dataset.q || 1, vers: c.game === 'yugioh' ? versionText(owned.get(slotKey(c)), all?.[el.dataset.r]?.versions) : '' };
       }
       const r = all[+el.dataset.miss];
-      return { r, fin: el.dataset.fin, finName: r.versions ? versionText(null, r.versions) : $('.fin-badge', el)?.textContent, thumb: src, hi: bigSrc(null, r.thumb), name: r.name, missing: true };
+      return { r, fin: el.dataset.fin, finName: r.versions ? versionText(null, r.versions) : $('.fin-badge', el)?.textContent, thumb: src || r.thumb, hi: bigSrc(null, r.thumb), name: r.name, missing: true };
     });
     if (!items.length) { wrap.innerHTML = `<div class="fan-empty"><p>${t('nothingMissing')}</p></div>`; return; }
     wrap.innerHTML = `<div class="fan"></div><div class="cap"></div>${items.length > 4 ? `<input class="fan-range" type="range" min="0" max="${items.length - 1}" aria-label="${t('browseSet')}">` : ''}`;

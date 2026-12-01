@@ -223,7 +223,7 @@ body.refreshing #refresh { opacity: 0.5; pointer-events: none; }
 .ygo-note { margin: 4px 0 0; font-size: 14.5px; color: var(--muted); }
 .print-field { margin-bottom: 20px; }
 .slot.missing .slot-img { background: none; box-shadow: inset 0 0 0 1px var(--line); }
-.slot.missing .slot-img img { opacity: 0.22; } /* simple transparence : bien moins coûteux qu'un filtre gris */
+.slot.missing .slot-img img { opacity: 0.4; } /* simple transparence : bien moins coûteux qu'un filtre gris */
 .slot.missing .ph { display: none; }
 .slot-add { position: absolute; right: 6px; bottom: 6px; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; background: var(--accent); color: var(--on-accent); font-size: 20px; font-weight: 600; line-height: 1; }
 
