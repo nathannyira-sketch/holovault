@@ -25,6 +25,11 @@ jobs:
         shell: pwsh
         run: ./tools/build-extras.ps1
 
+      - name: Generer les prix Yu-Gi-Oh! par rarete
+        # facultatif : en cas de panne, les prix precedents restent en place
+        continue-on-error: true
+        run: python3 tools/build_ygo_prices.py
+
       - name: Generer le catalogue de reconnaissance
         # facultatif : une panne ici ne doit pas bloquer la mise a jour des promos et des prix
         continue-on-error: true
