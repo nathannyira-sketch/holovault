@@ -1,4 +1,5 @@
-# Met a jour data/extras.json (nouvelles series, promos absentes de TCGdex, images et prix) deux fois par semaine.
+# Deux fois par semaine : nouvelles series, promos absentes de TCGdex, images et prix (extras.json),
+# puis catalogue de reconnaissance du scanner (index-*.json / .bin).
 name: Mise a jour des collections, promos et prix
 
 on:
@@ -16,19 +17,27 @@ concurrency:
 jobs:
   update:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 90 # la toute premiere construction traite ~35 000 images, les suivantes seulement les nouvelles
     steps:
       - uses: actions/checkout@v5
 
-      - name: Generer le catalogue
+      - name: Generer le catalogue complementaire
         shell: pwsh
         run: ./tools/build-extras.ps1
+
+      - name: Generer le catalogue de reconnaissance
+        # facultatif : une panne ici ne doit pas bloquer la mise a jour des promos et des prix
+        continue-on-error: true
+        run: |
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install -q pillow numpy
+          /tmp/venv/bin/python tools/build_index.py
 
       - name: Publier
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          git add data/extras.json
+          git add data
           if git diff --cached --quiet; then echo "Aucun changement"; exit 0; fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -36,4 +45,6 @@ jobs:
           git pull -q --rebase
           git push -q
           # un push fait par une tache ne reconstruit pas toujours le site : on le demande explicitement
-          gh api --method POST "repos/${{ github.repository }}/pages/builds" --jq .status
+          if [ "${{ github.ref_name }}" = "main" ]; then
+            gh api --method POST "repos/${{ github.repository }}/pages/builds" --jq .status
+          fi
