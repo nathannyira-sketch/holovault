@@ -1,5 +1,5 @@
 import { db } from './db.js';
-import { providers, market, fetchRate, marketLinks, GAMES, listSets, correctNames, warmDictionary, setCards, normNum, setRate, isPromoSet, cardFinishes, ygoKey, ygoVersions, ygoCodeFor, PLAYABLE } from './api.js';
+import { providers, market, fetchRate, marketLinks, GAMES, listSets, correctNames, warmDictionary, setCards, normNum, setRate, isPromoSet, cardFinishes, ygoKey, ygoVersions, ygoCodeFor, ygoPrice, ygoPricesReady, ygoBogus, YGO_EXT, PLAYABLE } from './api.js';
 import { identify } from './identify.js';
 import { warmCatalog, loadCatalog, ygoName } from './catalog.js';
 import { RATIO } from './rectify.js';
@@ -130,7 +130,7 @@ const finBadge = (c, always = false) => (c.game === 'yugioh' ? (c.rarity ? `<spa
 const slotBadge = f => `<span class="fin-badge ${f.label || f.variantLabel ? 'special' : f.type || finType(f)}">${esc(f.label || f.variantLabel || finishName(f))}</span>`;
 const lightFinishes = l => l?.map(({ pricing, ...f }) => f);
 const setFinish = (c, f, basePricing) => Object.assign(c, c.game === 'yugioh' ? {
-  number: f.code, rarity: f.rarity, set: f.set, setId: f.code.split('-')[0], pricingRaw: { ...(basePricing || c.pricingRaw), set_price: f.price },
+  number: f.code, rarity: f.rarity, set: f.set, setId: f.code.split('-')[0], pricingRaw: { ...(basePricing || c.pricingRaw), tcg: f.tcg, set_price: undefined },
 } : {
   variant: f.key, variantType: f.type, variantLabel: f.label || '', variantGroup: f.group,
   pricingRaw: f.pricing || basePricing, baseCm: basePricing?.cardmarket?.idProduct,
@@ -145,7 +145,39 @@ function applyPricing(c, d) {
     if (f) return setFinish(c, f, d.pricingRaw);
     if (String(c.variant).startsWith('x:')) return; // version retirée de la base : on garde son dernier prix
   }
+  if (c.game === 'yugioh') {
+    // prix de la version possédée ; on garde l'ancien si les prix par version n'ont pas pu être chargés
+    const tcg = d.finishes?.find(f => f.key === finKey(c))?.tcg;
+    c.pricingRaw = { ...d.pricingRaw, tcg: tcg !== undefined ? tcg : c.pricingRaw?.tcg };
+    if (d.printings?.length) c.printings = d.printings;
+    return;
+  }
   c.pricingRaw = d.pricingRaw;
+}
+
+// Met à jour le prix exact de chaque carte Yu-Gi-Oh! dès que le fichier des prix est chargé
+async function syncYgoPrices() {
+  if (!S.cards.some(c => c.game === 'yugioh') || !await ygoPricesReady()) return;
+  const changed = [];
+  for (const c of S.cards.filter(x => x.game === 'yugioh')) {
+    let fixed = false;
+    // « New » n'est pas une rareté : c'est la version Extended Art quand elle existe
+    if (ygoBogus(c.rarity) && ygoPrice(c.set, c.number || '', YGO_EXT)) { c.rarity = YGO_EXT; fixed = true; }
+    const version = ygoVersions(c.printings, c.set).find(v => v.key === finKey(c));
+    const tcg = version ? version.tcg : ygoPrice(c.set, c.number || '', c.rarity);
+    const old = c.pricingRaw?.tcg;
+    if (!fixed && JSON.stringify(old || null) === JSON.stringify(tcg || null)) continue;
+    // changement de source : l'ancien historique (prix commun à toutes les raretés) fausserait la tendance
+    if (!old !== !tcg || fixed) c.history = [];
+    c.pricingRaw = { ...c.pricingRaw, tcg: tcg || null, set_price: undefined };
+    c.priceUpdated = Date.now();
+    pushHistory(c);
+    changed.push(c);
+  }
+  if (!changed.length) return;
+  await db.putMany(changed);
+  await snapshotValue();
+  if (!sheets.length && S.route !== 'scan' && S.route !== 'set' && window.scrollY < 80) rerender();
 }
 
 // ---------------------------------------------------------------- persistance
@@ -165,7 +197,7 @@ function pushHistory(c) {
 }
 async function snapshotValue() {
   const col = S.cards.filter(inCollection);
-  const p = { t: Date.now(), eur: sum(col, c => lineValue(c, 'EUR')), usd: sum(col, c => lineValue(c, 'USD')), n: sum(col, c => c.qty || 1), by: {} };
+  const p = { t: Date.now(), eur: sum(col, c => lineValue(c, 'EUR')), usd: sum(col, c => lineValue(c, 'USD')), n: sum(col, c => c.qty || 1), by: {}, ygo: 2 };
   for (const g of new Set(col.map(c => c.game))) {
     const l = col.filter(c => c.game === g);
     p.by[g] = { eur: sum(l, c => lineValue(c, 'EUR')), usd: sum(l, c => lineValue(c, 'USD')) };
@@ -640,7 +672,8 @@ function worthHTML(label, value, extra = '') {
 // Historique du jeu affiché. Les anciens relevés mélangeaient les jeux : utilisables seulement s'il n'y en a qu'un.
 function gameHistory() {
   const single = new Set(S.cards.filter(inCollection).map(c => c.game)).size < 2;
-  return S.valueHistory.map(p => ({ t: p.t, ...(p.by ? p.by[space()] : single ? { eur: p.eur, usd: p.usd } : {}) }));
+  // Yu-Gi-Oh! : les relevés d'avant les prix par rareté ne sont pas comparables
+  return S.valueHistory.filter(p => space() !== 'yugioh' || p.ygo === 2).map(p => ({ t: p.t, ...(p.by ? p.by[space()] : single ? { eur: p.eur, usd: p.usd } : {}) }));
 }
 function monthDelta(total) {
   const k = S.settings.currency === 'EUR' ? 'eur' : 'usd';
@@ -1514,9 +1547,13 @@ function priceHTML(c) {
       ${m.low != null ? `<div><span>Cardmarket</span><b>${money(m.low, 'EUR')}</b><em>${t('lowPrice')}</em></div>` : ''}
       ${m.usd != null ? `<div><span>TCGplayer</span><b>${money(m.usd, 'USD')}</b><em>${t('marketPrice')}</em></div>` : ''}
       ${m.usdLow != null ? `<div><span>TCGplayer</span><b>${money(m.usdLow, 'USD')} – ${money(m.usdHigh, 'USD')}</b><em>${t('range')}</em></div>` : ''}
+      ${m.exact && m.from != null ? `<div><span>TCGplayer</span><b>${money(m.from, 'USD')}</b><em>${t('lowPrice')}</em></div>` : ''}
+      ${m.altArt ? `<div><span>TCGplayer</span><b>${money(m.altArt, 'USD')}</b><em>${t('altArtPrice')}</em></div>` : ''}
+      ${m.exact && m.cmAny != null ? `<div><span>Cardmarket</span><b>${money(m.cmAny, 'EUR')}</b><em>${t('cmAnyPrice')}</em></div>` : ''}
       ${m.ebay != null ? `<div><span>eBay</span><b>${money(m.ebay, 'USD')}</b><em>${t('marketPrice')}</em></div>` : ''}
-      ${m.eur == null && m.usd == null ? `<div class="wide"><span>${t('noPrice')}</span></div>` : ''}
+      ${m.eur == null && m.usd == null ? `<div class="wide"><span>${t(m.exact ? 'noRecentSale' : 'noPrice')}</span></div>` : ''}
     </div>
+    ${c.game === 'yugioh' ? `<p class="ygo-note">${t(m.exact ? 'ygoExactNote' : 'ygoSharedNote')}${m.exact && m.edition ? ` ${t('ygoEd_' + m.edition)}` : ''}${m.altArt ? ` ${t('altArtNote')}` : ''}</p>` : ''}
     ${own.length >= 2 ? `<div class="chart-box"><div class="muted small">${t('myHistory')}</div>${lineChart(own.slice(-30).map(p => ({ v: p.v })), { color: '#d9b56c', fmt: x => money(x) })}</div>` : ''}
   </div>`;
 }
@@ -1606,7 +1643,7 @@ function finishRows(c, finishes, base, { counts, current } = {}) {
     const ygo = c.game === 'yugioh';
     return `<div class="ver ${all ? '' : 'none'} ${f.key === (counts ? finKey(c) : current) ? 'on' : ''} ${ygo ? 'ygo' : ''}" data-fin="${esc(f.key)}" style="--stack:${copiesShadow(all)}">
       <button type="button" class="ver-top"><span class="ver-img ${finClass(setFinish({ ...c }, f, base))}">${thumbImg(cardSrc(c))}</span>
-        <b>${ygo ? esc(f.rarity || '—') : f.group === 'pattern' ? esc(f.label) : name}</b><span>${ygo ? esc(f.code) : money(finishValue(c, f, base))}</span>${counts && n ? `<em>${t('inCollection')} ×${n}</em>` : ''}</button>
+        <b>${ygo ? esc(f.rarity || '—') : f.group === 'pattern' ? esc(f.label) : name}</b><span>${ygo && !f.tcg && finishes.length > 1 ? '—' : money(finishValue(c, f, base))}</span>${ygo ? `<span>${esc(f.code)}</span>` : ''}${counts && n ? `<em>${t('inCollection')} ×${n}</em>` : ''}</button>
       <div class="stepper sm"><button type="button" data-d="-1" aria-label="${t('removeOne')} ${name}" ${k ? '' : 'disabled'}>${icon('minus')}</button><output>${k}</output><button type="button" data-d="1" aria-label="${t('addOne')} ${name}">${icon('plus')}</button></div>
     </div>`;
   };
@@ -1828,7 +1865,7 @@ function openCard(id, { review = false } = {}) {
       }
       // version notée qui ne figure pas (ou plus) dans la base : on la laisse dans la liste
       if (!d.finishes.some(f => f.key === finKey(c))) {
-        d.finishes.unshift(c.game === 'yugioh' ? { key: finKey(c), type: 'normal', group: 'base', label: c.rarity || '—', code: c.number || '', rarity: c.rarity || '', set: c.set, price: c.pricingRaw?.set_price }
+        d.finishes.unshift(c.game === 'yugioh' ? { key: finKey(c), type: 'normal', group: 'base', label: c.rarity || '—', code: c.number || '', rarity: c.rarity || '', set: c.set, tcg: c.pricingRaw?.tcg }
           : { key: c.variant || 'normal', type: finType(c), label: c.variantLabel || undefined, group: 'base', pricing: c.pricingRaw?.own ? c.pricingRaw : undefined });
       }
       const draw = redrawFinishes = () => {
@@ -1856,6 +1893,9 @@ function openCard(id, { review = false } = {}) {
         };
       };
       draw();
+      // ta version est visible tout de suite, même au bout de la rangée
+      const here = $('.ver.on', box);
+      if (here) here.parentElement.scrollLeft = here.offsetLeft - here.parentElement.offsetLeft - 22;
       box.onclick = async e => {
         const row = e.target.closest('[data-fin]');
         if (!row) return;
@@ -2433,6 +2473,7 @@ async function init() {
     });
     navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
   }
+  syncYgoPrices().catch(() => {});
   setTimeout(repairCards, 800);
   navigator.storage?.persist?.();
   if (S.settings.autoRefresh && S.cards.length && Date.now() - S.settings.lastRefresh > 20 * 3600e3) setTimeout(() => refreshAll(true), 1500);

@@ -34,6 +34,21 @@ export const SPEC = {
   yugioh: { zone: [0.125, 0.188, 0.75, 0.508], luma: [12, 12], chroma: [6, 6] },
 };
 
+// Prix TCGplayer de chaque version Yu-Gi-Oh! (tools/build_ygo_prices.py), gardés jusqu'à la mise à jour suivante
+let ygoPricePromise = null;
+export function loadYgoPrices() {
+  if (!ygoPricePromise) {
+    ygoPricePromise = (async () => {
+      const v = (await loadMeta()).ygoprices;
+      if (!v) throw new Error('no prices');
+      const r = await fetch(`${url('index-ygoprices.json')}?v=${v}`);
+      if (!r.ok) throw new Error('prices');
+      return r.json();
+    })().catch(e => { ygoPricePromise = null; throw e; });
+  }
+  return ygoPricePromise;
+}
+
 export function hasCatalog(game) { return !!SPEC[game]; }
 
 export function loadCatalog(game) {

@@ -61,6 +61,9 @@ def words(s):
 ALIAS = {
     'common short print': 'common', 'short print': 'common', 'super short print': 'common', 'normal rare': 'common',
     'prismatic ultimate rare': 'ultimate rare', 'prismatic collector s rare': 'collector s rare',
+    'duel terminal technology common': 'duel terminal normal parallel rare',
+    'duel terminal technology ultra rare': 'duel terminal ultra parallel rare',
+    'ultra pharaoh s rare': 'ultra rare pharaoh s rare',
     'starfoil': 'starfoil rare', 'extra secret': 'extra secret rare', 'ghost gold rare': 'ghost gold rare',
 }
 

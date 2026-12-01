@@ -3,7 +3,7 @@
 //  - Magic   : Scryfall (prix Cardmarket € et TCGplayer $)
 //  - Yu-Gi-Oh: YGOPRODeck (prix Cardmarket € et TCGplayer $)
 import { db } from './db.js';
-import { loadCatalog, parseYgoCode, sameYgoCode, ygoByCode, searchYgoNames, ygoName } from './catalog.js';
+import { loadCatalog, loadYgoPrices, parseYgoCode, sameYgoCode, ygoByCode, searchYgoNames, ygoName } from './catalog.js';
 
 const TCGDEX = 'https://api.tcgdex.net/v2';
 const SCRY = 'https://api.scryfall.com';
@@ -535,18 +535,37 @@ const ygoRank = r => (YGO_RANKS.find(([re]) => re.test(r || '')) || [null, 5])[1
 // Identifie une version : code (sans la langue), rareté et série (une réédition peut reprendre les mêmes codes)
 const ygoNum = code => normNum(ygoCodeFor(code, 'en'));
 export const ygoKey = x => `${ygoNum(x.code || x.number)}|${x.rarity || ''}|${x.set || ''}`;
+// Mentions que la source recopie par erreur à la place d'une rareté
+export const ygoBogus = r => /^(new|new artwork|reprint|\d+|force-.*|(european|oceanian).*debut)$/i.test(r || '');
+export const YGO_EXT = 'Ultra Rare (Extended Art)';
+
+// Prix de chaque version, chargés à part. undefined : pas encore chargés ; null : version sans prix connu
+let ygoPrices = null;
+export const ygoPricesReady = () => loadYgoPrices().then(d => (ygoPrices = d), () => ygoPrices);
+const ygoEntries = (set, code) => ygoPrices?.sets[set]?.[ygoCodeFor(code, 'en').toUpperCase()] || [];
+export function ygoPrice(set, code, rarity) {
+  if (!ygoPrices) return undefined;
+  const e = ygoEntries(set, code).find(x => ygoPrices.rarities[x[0]] === rarity);
+  return e ? { m: e[1], low: e[2], id: e[3], ed: e[4], ...(e[5] ? { alt: e[5] } : {}), date: ygoPrices.updated } : null;
+}
+
 export function ygoVersions(printings, set) {
-  const map = new Map();
-  for (const p of printings || []) {
-    if (p.set !== set) continue;
-    const key = ygoKey(p), old = map.get(key);
-    // LOB-027 et LOB-EN027 : même version ; on garde le code international et le prix connu
-    if (!old) map.set(key, { key, type: 'normal', group: 'base', code: p.code, rarity: p.rarity || '', set, price: p.price });
-    else {
-      if (/-(EN|FR)/.test(p.code) && !/-(EN|FR)/.test(old.code)) old.code = p.code;
-      if (!num(old.price)) old.price = p.price;
-    }
+  const map = new Map(), codes = new Set();
+  const add = (code, rarity) => {
+    const key = ygoKey({ code, rarity, set }), tcg = ygoPrice(set, code, rarity), old = map.get(key);
+    if (!old) map.set(key, { key, type: 'normal', group: 'base', code, rarity, set, tcg });
+    // LOB-027 et LOB-EN027 : même version ; on garde le code international et son prix
+    else if (/-(EN|FR)/.test(code) && !/-(EN|FR)/.test(old.code)) { old.code = code; old.tcg = tcg || old.tcg; } else if (!old.tcg) old.tcg = tcg;
+  };
+  const list = (printings || []).filter(p => p.set === set);
+  for (const p of list) {
+    codes.add(p.code);
+    // « New », « Reprint »… : ignoré si la carte a une vraie rareté sous le même code
+    if (ygoBogus(p.rarity) && list.some(x => x.code === p.code && !ygoBogus(x.rarity))) continue;
+    add(p.code, p.rarity || '');
   }
+  // versions « Extended Art », absentes de la source (ou notées « New »)
+  for (const code of codes) if (ygoPrice(set, code, YGO_EXT)) add(code, YGO_EXT);
   const out = [...map.values()].sort((a, b) => ygoRank(a.rarity) - ygoRank(b.rarity)
     || a.rarity.localeCompare(b.rarity) || String(a.code).localeCompare(String(b.code), undefined, { numeric: true }));
   const severalCodes = new Set(out.map(v => ygoNum(v.code))).size > 1;
@@ -555,7 +574,8 @@ export function ygoVersions(printings, set) {
 }
 // Catalogue (noms français), sans jamais bloquer l'affichage plus de 5 s si la connexion est lente
 const ygoNames = () => Promise.race([loadCatalog('yugioh').catch(() => null), new Promise(r => setTimeout(r, 5000, null))]);
-const ygoPrintings = (c, lang) => (c.card_sets || []).map(x => ({ code: ygoCodeFor(x.set_code, lang), set: x.set_name, rarity: x.set_rarity, price: x.set_price }));
+const ygoPricesSoon = () => Promise.race([ygoPricesReady(), new Promise(r => setTimeout(r, 5000, null))]);
+const ygoPrintings = (c, lang) => (c.card_sets || []).map(x => ({ code: ygoCodeFor(x.set_code, lang), set: x.set_name, rarity: x.set_rarity }));
 
 const yugioh = {
   async search(query, { lang = 'fr', number, setId } = {}) {
@@ -618,28 +638,31 @@ const yugioh = {
     // même impression quelle que soit la langue du code (LDS2-FR015 = LDS2-EN015), puis même rareté
     const byCode = sets.filter(x => extra?.setCode && (ygoCodeFor(x.set_code, 'en') === ygoCodeFor(extra.setCode, 'en') || sameYgoCode(x.set_code, extra.setCode)));
     // carte pas encore traduite par la source : nom français du catalogue s'il existe
-    const cat = lang === 'fr' ? await ygoNames() : null;
+    const [cat] = await Promise.all([lang === 'fr' ? ygoNames() : null, ygoPricesSoon()]);
     const inSet = byCode.filter(x => x.set_name === extra?.set); // une réédition peut reprendre le même code
-    const same = (inSet.length ? inSet : byCode).sort((a, b) => ygoRank(a.set_rarity) - ygoRank(b.set_rarity));
-    const s = same.find(x => x.set_rarity === extra?.rarity) || same[0] || sets[0];
-    const printings = ygoPrintings(c, lang);
+    const same = (inSet.length ? inSet : byCode).sort((a, b) => ygoBogus(a.set_rarity) - ygoBogus(b.set_rarity) || ygoRank(a.set_rarity) - ygoRank(b.set_rarity));
+    const s = same.find(x => x.set_rarity === extra?.rarity && !ygoBogus(x.set_rarity)) || same[0] || sets[0];
+    const printings = ygoPrintings(c, lang), finishes = ygoVersions(printings, s?.set_name);
+    const key = s && ygoKey({ code: s.set_code, rarity: s.set_rarity, set: s.set_name });
     const art = c.card_images?.find(i => String(i.id) === String(extra?.imageId)) || c.card_images?.[0];
     return {
       game: 'yugioh', apiId: String(c.id), lang, name: (cat && ygoName(cat, String(c.id), lang)) || c.name,
       number: ygoCodeFor(s?.set_code || '', lang), printUnsure: !same.length && sets.length > 1, set: s?.set_name || c.type, setId: s?.set_code?.split('-')[0] || null,
       rarity: s?.set_rarity || null, artist: null,
       image: art?.image_url || ygoImg(c.id), thumb: art?.image_url_small || ygoImg(c.id, true),
-      printings, finishes: ygoVersions(printings, s?.set_name),
-      pricingRaw: { ...(c.card_prices?.[0] || {}), set_price: s?.set_price },
+      printings, finishes,
+      pricingRaw: { ...(c.card_prices?.[0] || {}), tcg: finishes.find(f => f.key === key)?.tcg },
     };
   },
 
+  // tcg : prix TCGplayer de cette version précise. Sinon, prix de la carte toutes raretés confondues
+  // (le champ « set_price » de YGOPRODeck n'est pas utilisé : souvent 5 fois trop élevé).
   market(raw) {
+    const t = raw?.tcg, any = num(raw?.cardmarket_price);
     return {
-      eur: num(raw?.cardmarket_price),
-      usd: num(raw?.set_price) ?? num(raw?.tcgplayer_price),
+      ...(t ? { eur: null, usd: num(t.m), exact: true, from: num(t.low), altArt: num(t.alt), edition: t.ed, cmAny: any }
+        : { eur: any, usd: num(raw?.tcgplayer_price), shared: true, ebay: num(raw?.ebay_price) }),
       low: null, avg1: null, avg7: null, avg30: null,
-      ebay: num(raw?.ebay_price),
       src: { eur: 'Cardmarket', usd: 'TCGplayer' },
     };
   },
@@ -757,11 +780,11 @@ export function setCards(game, lang, { setId, set }) {
       }
       return out.map(c => mtgNorm(c, 'en')).sort(byNumber);
     }
-    const [d, cat] = await Promise.all([
+    const [d, cat, prices] = await Promise.all([
       getJSON(`${YGO}/cardinfo.php?cardset=${encodeURIComponent(set)}`),
-      ygoNames(),
+      ygoNames(), ygoPricesSoon(),
     ]);
-    if (!cat) delete binderCache[key]; // noms français pas encore là : on réessaiera à la prochaine ouverture
+    if (!cat || !prices) delete binderCache[key]; // noms français pas encore là : on réessaiera à la prochaine ouverture
     // une seule entrée par carte : ses raretés et ses codes sont regroupés dans « versions »
     return (d?.data || []).map(c => {
       const versions = ygoVersions(ygoPrintings(c, lang), set), main = versions[0];
@@ -855,7 +878,8 @@ export function marketLinks(card) {
   const lang = card.lang === 'fr' ? 'fr' : 'en';
   return [
     { label: 'Cardmarket', url: `https://www.cardmarket.com/${lang}/${cmGame}/Products/Search?searchString=${name}` },
-    { label: 'TCGplayer', url: `https://www.tcgplayer.com/search/all/product?q=${name}` },
+    { label: 'TCGplayer', url: card.game === 'yugioh' && card.pricingRaw?.tcg ? `https://www.tcgplayer.com/product/${card.pricingRaw.tcg.id}`
+      : `https://www.tcgplayer.com/search/all/product?q=${name}` },
     { label: 'eBay', url: `https://www.ebay.fr/sch/i.html?_nkw=${full}&LH_Sold=1&LH_Complete=1` },
   ];
 }
