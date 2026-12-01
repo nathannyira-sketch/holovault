@@ -1,5 +1,5 @@
 // Service worker : appli utilisable hors ligne + cache des images de cartes
-const VERSION = 'holovault-v9';
+const VERSION = 'holovault-v10';
 const SHELL = [
   './', './index.html', './css/styles.css', './manifest.webmanifest',
   './js/app.js', './js/api.js', './js/db.js', './js/i18n.js', './js/icons.js', './js/charts.js', './js/scanner.js', './js/match.js', './data/extras.json',
@@ -14,7 +14,9 @@ const CORS_HOSTS = ['assets.tcgdex.net', 'cards.scryfall.io', 'svgs.scryfall.io'
 const OTHER_IMG_HOSTS = ['images.ygoprodeck.com'];
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(VERSION)
+    // « reload » : ignore la copie de 10 min du navigateur, sinon une mise à jour peut réinstaller d'anciens fichiers
+    .then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', e => {
@@ -34,7 +36,8 @@ self.addEventListener('fetch', e => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
 
-  // Fichiers de l'appli : réponse immédiate depuis le cache, mise à jour en arrière-plan
+  // Fichiers de l'appli : toujours ceux de la version installée, jamais un mélange de deux versions.
+  // Une mise à jour = nouveau numéro VERSION : tous les fichiers sont remplacés d'un coup.
   if (url.origin === location.origin) {
     e.respondWith((async () => {
       const cache = await caches.open(VERSION);
@@ -47,9 +50,8 @@ self.addEventListener('fetch', e => {
         return (await cache.match(req, { ignoreSearch: true })) || Response.error();
       }
       const hit = await cache.match(req, { ignoreSearch: true });
-      const update = fetch(req).then(res => { if (res.ok) cache.put(req, res.clone()); return res; });
-      if (hit) { e.waitUntil(update.catch(() => {})); return hit; }
-      return update.catch(() => cache.match('./index.html'));
+      if (hit) return hit;
+      return fetch(req).catch(() => cache.match('./index.html'));
     })());
     return;
   }
@@ -64,7 +66,7 @@ self.addEventListener('fetch', e => {
     if (hit) return hit;
     let res;
     if (cors) {
-      try { res = await fetch(req.url, { mode: 'cors', credentials: 'omit' }); } catch { res = null; }
+      try { res = await fetch(req.url, { mode: 'cors', credentials: 'omit', cache: 'reload' }); } catch { res = null; }
     }
     if (!res) res = await fetch(req);
     if (res.ok && res.type !== 'opaque') { // jamais de réponse opaque en cache

@@ -1,5 +1,5 @@
-# Met a jour data/extras.json (promos absentes de TCGdex, images et prix) deux fois par semaine.
-name: Mise a jour des promos et des prix
+# Met a jour data/extras.json (nouvelles series, promos absentes de TCGdex, images et prix) deux fois par semaine.
+name: Mise a jour des collections, promos et prix
 
 on:
   schedule:
@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Generer le catalogue
         shell: pwsh
@@ -32,7 +32,7 @@ jobs:
           if git diff --cached --quiet; then echo "Aucun changement"; exit 0; fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -q -m "Mise a jour automatique des promos et des prix"
+          git commit -q -m "Mise a jour automatique des collections, promos et prix"
           git pull -q --rebase
           git push -q
           # un push fait par une tache ne reconstruit pas toujours le site : on le demande explicitement

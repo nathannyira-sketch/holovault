@@ -2,7 +2,7 @@
 // Sert à trouver la bonne ÉDITION quand plusieurs cartes portent le même nom.
 const GW = 16, GH = 22; // grille de comparaison (format carte)
 
-function loadImg(src) {
+function loadOnce(src) {
   return new Promise((res, rej) => {
     const img = new Image();
     img.crossOrigin = 'anonymous';
@@ -11,6 +11,11 @@ function loadImg(src) {
     img.src = src;
   });
 }
+// Une image déjà affichée peut être gardée par le navigateur sans autorisation de lecture : on la redemande
+const loadImg = src => loadOnce(src).catch(e => {
+  if (!src.startsWith('https://tcgplayer-cdn')) throw e;
+  return loadOnce(`${src}?cors=1`);
+});
 
 // Empreinte couleur normalisée d'une zone d'image (moyenne 0, écart-type 1 par canal)
 function signature(img, sx, sy, sw, sh) {

@@ -121,10 +121,11 @@ const STAMPED = /staff|pokemon center|stamp|prerelease|exclusive/i;
 const setOfId = id => id.slice(0, id.lastIndexOf('-'));
 const thumbOf = (c, extras) => tcgdexImg(c.image, 'low') || tcgpImg(extras.images[c.id]);
 
-function extraToResult(x, lang, setName) {
+const extraSet = (extras, id) => extras.sets.find(s => s.id === id);
+function extraToResult(x, lang, setName, setTotal) {
   return {
     game: 'pokemon', apiId: x.id, lang, name: (lang === 'fr' && x.fr) || x.en, altName: x.en,
-    number: x.number, set: setName || x.set, setId: x.set, setTotal: null,
+    number: x.number, set: setName || x.set, setId: x.set, setTotal: setTotal || null,
     rarity: [x.rarity, x.label].filter(Boolean).join(' · '), stamped: STAMPED.test(x.label || ''),
     thumb: tcgpImg(x.id.slice(5)),
   };
@@ -171,19 +172,22 @@ function pokemonSetCards(lang, setId) {
       const get = l => getJSON(`${TCGDEX}/${l}/sets/${encodeURIComponent(setId)}`);
       const [loc, en, extras] = await Promise.all([get(lang), lang === 'en' ? null : get('en').catch(() => null), loadExtras()]);
       const base = loc || en;
-      const xSet = extras.sets.find(s => s.id === setId);
+      const xSet = extraSet(extras, setId);
+      // catalogue complémentaire injoignable : on ne garde pas ce résultat incomplet en mémoire
+      if (extras === EMPTY_EXTRAS) delete setCardsCache[k];
       if (!base && !xSet) return null;
       const name = base?.name || xSet.name;
+      const total = base ? officialTotal(setId, base.cardCount) : xSet.total;
       const enImg = Object.fromEntries((en?.cards || []).map(c => [c.id, c.image]));
       const norm = (c, l) => ({
         game: 'pokemon', apiId: c.id, lang: l, name: c.name, number: c.localId, set: name, setId,
-        setTotal: officialTotal(setId, base.cardCount), thumb: thumbOf({ id: c.id, image: c.image || enImg[c.id] }, extras),
+        setTotal: total, thumb: thumbOf({ id: c.id, image: c.image || enImg[c.id] }, extras),
       });
       const cards = (base?.cards || []).map(c => norm(c, loc ? lang : 'en'));
       const ids = new Set(cards.map(c => c.apiId));
       const others = (en?.cards || []).filter(c => !ids.has(c.id)).map(c => norm(c, 'en'));
       const nums = new Set([...cards, ...others].map(c => normNum(c.number)));
-      extras.cards.filter(x => x.set === setId).map(x => extraToResult(x, lang, name))
+      extras.cards.filter(x => x.set === setId).map(x => extraToResult(x, lang, name, total))
         .sort((a, b) => a.stamped - b.stamped) // la version normale d'abord
         .forEach(r => {
           const n = normNum(r.number);
@@ -258,8 +262,9 @@ const pokemon = {
 
     // Cartes du catalogue complémentaire (sauf celles que TCGdex connaît désormais)
     const fromExtras = extras.cards
-      .map(x => extraToResult(x, lang, sets[x.set]?.name || extras.sets.find(s => s.id === x.set)?.name))
-      .filter(r => (names.length
+      .map(x => extraToResult(x, lang, sets[x.set]?.name || extraSet(extras, x.set)?.name,
+        officialTotal(x.set, sets[x.set]?.cardCount) || extraSet(extras, x.set)?.total))
+      .filter(r => (number && total && normNum(r.number) === normNum(number) && +r.setTotal === +total) || (names.length
         ? names.some(nm => [r.name, r.altName].some(v => fold(v).includes(fold(nm)) || levSim(fold(nm), fold(v)) >= 0.75))
         : number && !promo && normNum(r.number) === normNum(number)));
 
@@ -307,10 +312,11 @@ const pokemon = {
       const x = extras.cards.find(c => c.id === apiId);
       if (!x) throw new Error('not found');
       const sets = await pokemonSets(lang === 'fr' ? 'fr' : 'en');
-      const r = extraToResult(x, lang, sets[x.set]?.name || extras.sets.find(s => s.id === x.set)?.name);
+      const r = extraToResult(x, lang, sets[x.set]?.name || extraSet(extras, x.set)?.name,
+        officialTotal(x.set, sets[x.set]?.cardCount) || extraSet(extras, x.set)?.total);
       const p = x.prices || {};
       return {
-        ...r, setLogo: null, artist: null, image: tcgpImg(apiId.slice(5), true),
+        ...r, official: x.official || null, setLogo: null, artist: null, image: tcgpImg(apiId.slice(5), true),
         variantsAvailable: { normal: !!p.normal, holo: !!p.holofoil, reverse: !!p.reverseHolofoil, firstEdition: false },
         pricingRaw: x.prices ? { tcgplayer: { unit: 'USD', updated: extras.updated, ...p } } : null,
       };
@@ -318,13 +324,14 @@ const pokemon = {
     const get = l => getJSON(`${TCGDEX}/${l}/cards/${encodeURIComponent(apiId)}`);
     // Carte absente dans cette langue (promo connue seulement en anglais, carte japonaise…) : fiche anglaise
     let c = await get(lang);
-    if (!c && lang !== 'en') c = await get('en');
+    const fallback = !c && lang !== 'en';
+    if (fallback) c = await get('en');
     if (!c) throw new Error('not found');
     let image = c.image;
     if (!image && lang !== 'en') image = (await get('en').catch(() => null))?.image;
     const sid = c.set?.id, alt = extras.images[c.id];
     return {
-      game: 'pokemon', apiId: c.id, lang, name: c.name, number: c.localId,
+      game: 'pokemon', apiId: c.id, lang, fallback, name: c.name, number: c.localId,
       set: c.set?.name, setId: sid, setTotal: officialTotal(sid, c.set?.cardCount),
       setLogo: c.set?.logo ? `${c.set.logo}.webp` : null,
       rarity: c.rarity, artist: c.illustrator,
@@ -555,11 +562,13 @@ export function listSets(game, lang = 'fr') {
         ...s, total: s.total + extras.cards.filter(x => x.set === s.id && !STAMPED.test(x.label || '')).length,
         name: `${s.name} (${s.group})`, group: '⭐ Promos',
       }));
-      extras.sets.forEach(s => promos.splice(1, 0, {
+      extras.sets.filter(s => !s.main).forEach(s => promos.splice(1, 0, {
         id: s.id, name: s.name, logo: null, group: '⭐ Promos',
         total: extras.cards.filter(x => x.set === s.id).length,
       }));
-      return [...promos, ...list.filter(s => !s.promo)];
+      // Séries tout juste sorties, pas encore dans TCGdex : affichées en premier en attendant la version officielle
+      const fresh = extras.sets.filter(s => s.main).map(s => ({ id: s.id, name: s.name, total: s.total, logo: null, group: '🆕 Nouveautés' }));
+      return [...fresh, ...promos, ...list.filter(s => !s.promo)];
     }
     if (game === 'mtg') {
       const d = await getJSON(`${SCRY}/sets`);
@@ -580,13 +589,10 @@ export function listSets(game, lang = 'fr') {
 const binderCache = {};
 const byNumber = (a, b) => String(a.number).localeCompare(String(b.number), undefined, { numeric: true });
 export function setCards(game, lang, { setId, set }) {
+  if (game === 'pokemon') return pokemonSetCards(lang, setId).then(s => [...(s?.cards || [])].sort(byNumber));
   const key = `${game}|${lang}|${setId || set}`;
   if (binderCache[key]) return binderCache[key];
   const p = (async () => {
-    if (game === 'pokemon') {
-      const s = await pokemonSetCards(lang, setId);
-      return [...(s?.cards || [])].sort(byNumber);
-    }
     if (game === 'mtg') {
       const out = [];
       let url = `${SCRY}/cards/search?unique=prints&order=set&q=${encodeURIComponent(`e:${setId}`)}`;

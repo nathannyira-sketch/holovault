@@ -2,12 +2,14 @@
 # cards that have none. Source : TCGCSV (daily mirror of the TCGplayer catalogue).
 # The browser cannot call TCGCSV directly (no CORS), hence this static file.
 # Run :  powershell -ExecutionPolicy Bypass -File tools/build-extras.ps1
+# -Simulate me06 -OutFile x.json : pretends TCGdex does not know that set (to test a new release)
+param([string]$OutFile, [string]$Simulate)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $headers = @{ 'User-Agent' = 'HoloVault/1.0' }
 $dex = 'https://api.tcgdex.net/v2'
 $csv = 'https://tcgcsv.com/tcgplayer/3'
-$outFile = Join-Path (Split-Path $PSScriptRoot -Parent) 'data/extras.json'
+if (-not $OutFile) { $OutFile = Join-Path (Split-Path $PSScriptRoot -Parent) 'data/extras.json' }
 
 # set : TCGdex set id ; group : TCGplayer group ; stamps : also keep stamped prints (Staff, Pokemon Center...)
 $sources = @(
@@ -24,7 +26,7 @@ $newSets = @(
 
 function Get-Json($url, $h) {
   for ($i = 1; $i -le 3; $i++) {
-    try { return Invoke-RestMethod $url -Headers $h -TimeoutSec 60 } catch { if ($i -eq 3) { throw }; Start-Sleep 2 }
+    try { $r = Invoke-RestMethod $url -Headers $h -TimeoutSec 60; return $r } catch { if ($i -eq 3) { throw }; Start-Sleep 2 }
   }
 }
 function Get-Norm([string]$s) { ($s.Trim().ToUpper() -replace '/.*$', '') -replace '^0+(?=\w)', '' }
@@ -33,6 +35,10 @@ function Get-Key([string]$s) {
   ($d.ToLower() -replace '[^a-z0-9]', '')
 }
 function Get-Field($p, $name) { ($p.extendedData | Where-Object { $_.name -eq $name } | Select-Object -First 1).value }
+
+# Main sets released recently (or within a week) : completed automatically while TCGdex catches up
+$recentDays = 180
+$aheadDays = 7
 
 # English name -> French name, learned from cards that exist in both languages
 $enAll = Get-Json "$dex/en/cards" @{}
@@ -47,7 +53,12 @@ foreach ($c in $enAll) {
 }
 function Get-French([string]$en) {
   $v = $votes[(Get-Key $en)]
-  if (-not $v) { return $null }
+  if (-not $v) {
+    # new "ex" cards : built from the French species name
+    if ($en -match '^Mega (.+?)( [XYZ])? ex$') { $x = $Matches[2]; $b = Get-French $Matches[1]; if ($b) { return "M$([char]0xE9)ga-$b$x-ex" } }
+    elseif ($en -match '^(.+) ex$') { $b = Get-French $Matches[1]; if ($b) { return "$b-ex" } }
+    return $null
+  }
   ($v.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 1).Key
 }
 
@@ -70,7 +81,7 @@ function Get-Products($group) {
     $n = Get-Field $p 'Number'
     if (-not $n) { continue } # sealed products have no card number
     $s = Split-Name $p.name $n
-    [pscustomobject]@{ id = $p.productId; number = ($n -replace '/.*$', '').Trim(); name = $s.name; label = $s.label; rarity = (Get-Field $p 'Rarity'); prices = $byId[$p.productId]; images = $p.imageCount }
+    [pscustomobject]@{ id = $p.productId; number = ($n -replace '/.*$', '').Trim(); total = $(if ($n -match '/\s*0*(\d+)\s*$') { [int]$Matches[1] } else { 0 }); name = $s.name; label = $s.label; rarity = (Get-Field $p 'Rarity'); prices = $byId[$p.productId]; images = $p.imageCount }
   }
 }
 function New-Card($p, $set) {
@@ -124,8 +135,77 @@ foreach ($src in $newSets) {
   [void]$sets.Add([ordered]@{ id = $src.set; name = $src.name })
   Write-Host ("{0,-8} products={1}" -f $src.set, $products.Count)
 }
+# ---------- new main sets ----------
+$dexSets = @(Get-Json "$dex/en/sets" @{} | Where-Object { $_.id -ne $Simulate })
+$dexByName = @{}; foreach ($s in $dexSets) { $dexByName[(Get-Key $s.name)] = $s.id }
+$configured = @($sources + $newSets | ForEach-Object { $_.group })
+$now = (Get-Date).ToUniversalTime()
+foreach ($g in (Get-Json "$csv/groups" $headers).results) {
+  # "ME06: Delta Reign" ; undated groups carry today's date, the prefix test removes them
+  if ($g.name -notmatch '^[A-Z]{2,5}\d{0,2}:\s*(.+)$') { continue }
+  $setName = $Matches[1].Trim()
+  if ($setName -match 'Promo' -or $configured -contains $g.groupId) { continue }
+  $date = ([datetime]$g.publishedOn)
+  if ($date -lt $now.AddDays(-$recentDays) -or $date -gt $now.AddDays($aheadDays)) { continue }
+  $products = @(Get-Products $g.groupId)
+  if ($products.Count -lt 40) { continue }
+  # "084/103" : almost every card must share the same total, otherwise numbering is not comparable
+  $top = $products | Where-Object { $_.total } | Group-Object total | Sort-Object Count -Descending | Select-Object -First 1
+  if (-not $top -or $top.Count -lt 0.8 * $products.Count) { Write-Host "skip     $($g.name) (numbering)"; continue }
+  $total = [int]$top.Name
+  $dexId = $dexByName[(Get-Key $setName)]
+  if (-not $dexId) {
+    # same set under a slightly different name ? same total and mostly the same cards
+    $sample = @($products | Select-Object -First 40)
+    foreach ($s in @($dexSets | Where-Object { $_.cardCount.official -eq $total })) {
+      $names = @{}; foreach ($c in (Get-Json "$dex/en/sets/$($s.id)" @{}).cards) { $names["$(Get-Norm $c.localId)|$(Get-Key $c.name)"] = $true }
+      $hits = @($sample | Where-Object { $names["$(Get-Norm $_.number)|$(Get-Key $_.name)"] }).Count
+      if ($hits -ge 0.6 * $sample.Count) { $dexId = $s.id; $dexByName[(Get-Key $setName)] = $s.id; break }
+    }
+  }
+  $known = @{}
+  if ($dexId) { foreach ($c in (Get-Json "$dex/en/sets/$dexId" @{}).cards) { $known[(Get-Norm $c.localId)] = $true } }
+  $setId = if ($dexId) { $dexId } else { "x-$($g.groupId)" }
+  # one product per number : the plainest one (patterns and stamps have a longer label)
+  $main = @($products | Where-Object { $_.total -eq $total } | Group-Object { Get-Norm $_.number } | ForEach-Object { $_.Group | Sort-Object { $_.label.Length }, id | Select-Object -First 1 })
+  $added = 0
+  foreach ($p in $main) {
+    if (-not $known[(Get-Norm $p.number)]) {
+      $c = New-Card $p $setId; $c.group = $g.groupId; [void]$cards.Add($c); $added++
+    }
+  }
+  if (-not $dexId) { [void]$sets.Add([ordered]@{ id = $setId; name = $setName; total = $total; date = $date.ToString('yyyy-MM-dd'); main = $true }) }
+  Write-Host ("{0,-8} {1} : products={2} added={3} tcgdex={4}" -f 'new-set', $g.name, $products.Count, $added, $(if ($dexId) { $dexId } else { 'ABSENT' }))
+}
+
 $done = @{}; foreach ($c in $cards) { $done[$c.id] = $true }
-foreach ($id in $keep.Keys) { if (-not $done[$id]) { [void]$cards.Add($keep[$id]) } }
+foreach ($id in $keep.Keys) {
+  if ($done[$id]) { continue }
+  $c = $keep[$id]
+  # the provisional set now exists in TCGdex : attach the card to the official set
+  if ($c.set -like 'x-*' -and $c.group) {
+    $g = (Get-Json "$csv/groups" $headers).results | Where-Object { $_.groupId -eq $c.group } | Select-Object -First 1
+    if ($g -and $g.name -match '^[A-Z]{2,5}\d{0,2}:\s*(.+)$') { $o = $dexByName[(Get-Key $Matches[1].Trim())]; if ($o) { $c.set = $o } }
+  }
+  [void]$cards.Add($c)
+}
+
+# "official" : id of the same card in TCGdex, once it exists. The app then switches owned cards to it.
+$setCache = @{}
+$stampRx = 'Staff|Pokemon Center|Stamp|Prerelease|Exclusive|World Championships'
+$official = 0
+foreach ($c in $cards) {
+  if ($c.set -like 'x-*' -or ($c.label -and $c.label -match $stampRx)) { continue }
+  if (-not $setCache.ContainsKey($c.set)) { $setCache[$c.set] = if ($c.set -eq $Simulate) { $null } else { Get-Json "$dex/en/sets/$($c.set)" @{} } }
+  $num = Get-Norm $c.number; $key = Get-Key $c.en
+  # cards of an auto-detected set ("group") share its numbering : the number is enough
+  $m = @($setCache[$c.set].cards | Where-Object { (Get-Norm $_.localId) -eq $num -and ($c.group -or (Get-Key $_.name) -eq $key) })
+  if ($m.Count) {
+    if ($c -is [Collections.IDictionary]) { $c['official'] = $m[0].id } else { $c | Add-Member -NotePropertyName official -NotePropertyValue $m[0].id -Force }
+    $official++
+  }
+}
+Write-Host "official links : $official"
 
 $sorted = @($cards | Sort-Object { $_.set }, { (Get-Norm $_.number).PadLeft(8, '0') }, { $_.id })
 $data = [ordered]@{ updated = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); sets = @($sets); cards = $sorted; images = $images }

@@ -69,7 +69,8 @@ affiché à 2,93 €). L'appli détecte ces cas (produit Cardmarket partagé ent
 TCGplayer), écarte le prix Cardmarket et utilise le prix TCGplayer de la version exacte, converti en euros.
 
 **Promos et cartes absentes de TCGdex.** `data/extras.json` complete la base (promos MEP recentes, versions tamponnees,
-McDonald's 2026, images manquantes). Pour le mettre a jour (nouvelles cartes et prix), lancer puis publier :
+McDonald's 2026, images manquantes). Une tache GitHub (`.github/workflows/update-extras.yml`) le met a jour le lundi et le jeudi soir : promos, prix et
+nouvelles collections pas encore (ou pas entierement) dans TCGdex. A la main :
 `powershell -ExecutionPolicy Bypass -File tools/build-extras.ps1`
 
 Prix indicatifs. Application non officielle, sans lien avec The Pokémon Company, Wizards of the Coast ou Konami.

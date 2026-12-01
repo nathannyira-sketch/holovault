@@ -609,11 +609,11 @@ function renderBinder(box, g) {
   const out = $('#binder', box);
   // Vignette légère : image décodée hors du fil principal, pas d'animation par carte
   const img = (src, alt) => `<div class="ph"></div>${src ? `<img src="${esc(src)}" alt="${esc(alt)}" loading="lazy" decoding="async" onerror="this.remove()">` : ''}`;
-  const ownedSlot = cards => {
+  const ownedSlot = (cards, fallbackThumb) => {
     const c = cards.slice().sort((a, b) => (unitValue(b) || 0) - (unitValue(a) || 0))[0];
     const qty = sum(cards, x => x.qty || 1);
     return `<button class="slot owned tier-${rarityTier(c)}" data-uid="${c.uid}">
-      <div class="slot-img ${isFoil(c) ? 'foil' : ''}">${img(c.thumb || c.image || c.photo, c.name)}${qty > 1 ? `<span class="qty">×${qty}</span>` : ''}</div>
+      <div class="slot-img ${isFoil(c) ? 'foil' : ''}">${img(c.thumb || c.image || fallbackThumb || c.photo, c.name)}${qty > 1 ? `<span class="qty">×${qty}</span>` : ''}</div>
       <span class="slot-num">#${esc(c.number || '?')}</span><span class="slot-price">${money(unitValue(c))}</span>
     </button>`;
   };
@@ -632,7 +632,7 @@ function renderBinder(box, g) {
   };
 
   // 1) tout de suite : les cartes possédées
-  out.innerHTML = ownedSorted().map(ownedSlot).join('')
+  out.innerHTML = ownedSorted().map(cs => ownedSlot(cs)).join('')
     + `<div class="binder-wait"><div class="spinner"></div><p class="muted">${t('binderLoading')}</p></div>`;
   setMode(mode);
 
@@ -644,14 +644,14 @@ function renderBinder(box, g) {
     const html = all.map((r, i) => {
       const n = normNum(r.number);
       const mine = owned.get(n);
-      if (mine) { seen.add(n); return ownedSlot(mine); }
+      if (mine) { seen.add(n); return ownedSlot(mine, r.thumb); }
       return `<button class="slot missing" data-miss="${i}">
         <div class="slot-img">${img(r.thumb, r.name)}<span class="slot-add">+</span></div>
         <span class="slot-num">#${esc(r.number)}</span><span class="slot-name">${esc(r.name)}</span>
       </button>`;
     }).join('');
     // cartes possédées absentes de la liste officielle (numérotation différente, promo…)
-    const extra = ownedSorted().filter(cs => !seen.has(normNum(cs[0].number))).map(ownedSlot).join('');
+    const extra = ownedSorted().filter(cs => !seen.has(normNum(cs[0].number))).map(cs => ownedSlot(cs)).join('');
     out.innerHTML = html + extra + `<div class="empty small binder-empty" hidden><p>${t('nothingMissing')}</p></div>`;
     setMode(S.binderMode);
   }).catch(() => {
@@ -1702,6 +1702,7 @@ async function refreshAll(silent = false) {
         await sleep(c.game === 'mtg' ? 110 : 40);
       }
       const d = await cache.get(key);
+      if (d.official) { await switchToOfficial(c, d.official); pushHistory(c); ok++; continue; }
       c.pricingRaw = d.pricingRaw;
       if (!c.image && d.image) { c.image = d.image; c.thumb = d.thumb; }
       c.priceUpdated = Date.now();
@@ -1723,6 +1724,38 @@ async function refreshAll(silent = false) {
     if (window.scrollY < 80 && (S.route !== 'collection' || S.colTab === 'overview')) rerender();
     else if ($('#hero-num')) countUp($('#hero-num'), sum(S.cards.filter(inCollection), c => lineValue(c)));
   }
+}
+
+// Carte ajoutée depuis le catalogue provisoire et désormais connue de la base officielle :
+// on bascule sur la fiche officielle (quantité, état, version, prix d'achat, notes et photo sont conservés)
+async function switchToOfficial(c, officialId) {
+  const d = await providers.pokemon.getDetails(officialId, c.lang);
+  Object.assign(c, {
+    apiId: d.apiId, name: d.fallback ? c.name : d.name, number: d.number, set: d.set, setId: d.setId, setTotal: d.setTotal,
+    setLogo: d.setLogo, rarity: d.rarity || c.rarity, artist: d.artist, image: d.image || c.image, thumb: d.thumb || c.thumb,
+    variantsAvailable: d.variantsAvailable || c.variantsAvailable, pricingRaw: d.pricingRaw || c.pricingRaw,
+    priceUpdated: Date.now(), cmShared: undefined, versionOk: !!c.versionConfirmed,
+  });
+}
+
+// Complète les cartes enregistrées sans image (promos…) et bascule les fiches provisoires
+async function repairCards() {
+  if (!navigator.onLine) return;
+  const noImg = c => !c.image || !c.thumb;
+  const todo = S.cards.filter(c => c.game === 'pokemon'
+    && (c.apiId?.startsWith('tcgp-') || (noImg(c) && Date.now() - (c.imgTry || 0) > 2 * 864e5)));
+  let changed = false;
+  for (const c of todo) {
+    try {
+      const d = await providers.pokemon.getDetails(c.apiId, c.lang);
+      if (d.official) { await switchToOfficial(c, d.official); changed = true; }
+      else if (noImg(c) && d.image) { c.image = d.image; c.thumb = d.thumb; changed = true; }
+      else if (noImg(c)) c.imgTry = Date.now();
+      else continue;
+      if (S.cards.includes(c)) await db.put(c); // la carte a pu être supprimée entre-temps
+    } catch { /* on réessaiera à la prochaine ouverture */ }
+  }
+  if (changed && !sheets.length && S.route !== 'scan' && window.scrollY < 80) rerender();
 }
 
 // ---------------------------------------------------------------- démarrage
@@ -1749,7 +1782,18 @@ async function init() {
   go();
   document.body.classList.add('ready');
 
-  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+    // Nouvelle version installée : on recharge tout seul, sauf si une fiche, le scanner ou une mise à jour est en cours
+    const hadVersion = !!navigator.serviceWorker.controller;
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadVersion || reloaded || refreshing || S.auditing || sheets.length || S.route === 'scan') return;
+      reloaded = true;
+      location.reload();
+    });
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
+  }
+  setTimeout(repairCards, 800);
   navigator.storage?.persist?.();
   if (S.settings.autoRefresh && S.cards.length && Date.now() - S.settings.lastRefresh > 20 * 3600e3) setTimeout(() => refreshAll(true), 1500);
 
