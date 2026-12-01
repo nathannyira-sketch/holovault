@@ -32,7 +32,10 @@ export const normNum = s => {
   return ygo ? `${ygo.prefix}-${ygo.num}` : String(s ?? '').trim().toUpperCase().replace(/^0+(?=\w)/, '');
 };
 // Code tel qu'imprimé dans la langue de la carte
-export const ygoCodeFor = (code, lang) => (lang === 'fr' ? String(code || '').replace(/-EN(?=[A-Z]?\d)/, '-FR') : code);
+// (RA01-EN022 → RA01-FR022, LART-ENSE1 → LART-FRSE1 ; les codes sans langue comme LOB-027 ne changent pas)
+const YGO_TAGS = { fr: 'FR', en: 'EN', de: 'DE', it: 'IT', es: 'SP' };
+export const ygoCodeFor = (code, lang) => (YGO_TAGS[lang]
+  ? String(code || '').replace(/-(?:(?:EN|FR|DE|IT)(?=[A-Z]{0,2}\d)|SP(?=[A-Z]?\d{3}))/, `-${YGO_TAGS[lang]}`) : code);
 
 // --- similarité de texte (pour classer les résultats d'OCR) ---
 const fold = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
@@ -521,20 +524,50 @@ const mtg = {
 const SETCODE = /^[A-Z0-9]{2,5}-[A-Z]{0,2}\d{2,3}$/;
 const ygoImg = (id, small) => `https://images.ygoprodeck.com/images/${small ? 'cards_small' : 'cards'}/${id}.jpg`;
 
+// ---------- versions d'une carte Yu-Gi-Oh! dans une série ----------
+// Une même carte y existe souvent en plusieurs raretés (Super Rare, Ultra Rare, Secret Rare…),
+// parfois sous plusieurs codes. De la plus courante à la plus rare :
+const YGO_RANKS = [
+  [/^common|^normal/i, 0], [/short print/i, 1], [/^rare$/i, 2], [/^super rare$/i, 3], [/^ultra rare$/i, 4],
+  [/^ultimate/i, 6], [/^secret rare$/i, 7], [/quarter century|starlight|ghost|10000/i, 10], [/collector|platinum/i, 9], [/secret/i, 8],
+];
+const ygoRank = r => (YGO_RANKS.find(([re]) => re.test(r || '')) || [null, 5])[1];
+// Identifie une version : code (sans la langue), rareté et série (une réédition peut reprendre les mêmes codes)
+const ygoNum = code => normNum(ygoCodeFor(code, 'en'));
+export const ygoKey = x => `${ygoNum(x.code || x.number)}|${x.rarity || ''}|${x.set || ''}`;
+export function ygoVersions(printings, set) {
+  const map = new Map();
+  for (const p of printings || []) {
+    if (p.set !== set) continue;
+    const key = ygoKey(p), old = map.get(key);
+    // LOB-027 et LOB-EN027 : même version ; on garde le code international et le prix connu
+    if (!old) map.set(key, { key, type: 'normal', group: 'base', code: p.code, rarity: p.rarity || '', set, price: p.price });
+    else {
+      if (/-(EN|FR)/.test(p.code) && !/-(EN|FR)/.test(old.code)) old.code = p.code;
+      if (!num(old.price)) old.price = p.price;
+    }
+  }
+  const out = [...map.values()].sort((a, b) => ygoRank(a.rarity) - ygoRank(b.rarity)
+    || a.rarity.localeCompare(b.rarity) || String(a.code).localeCompare(String(b.code), undefined, { numeric: true }));
+  const severalCodes = new Set(out.map(v => ygoNum(v.code))).size > 1;
+  out.forEach(v => { v.label = `${v.rarity || '—'}${severalCodes ? ` (${v.code})` : ''}`; });
+  return out;
+}
+// Catalogue (noms français), sans jamais bloquer l'affichage plus de 5 s si la connexion est lente
+const ygoNames = () => Promise.race([loadCatalog('yugioh').catch(() => null), new Promise(r => setTimeout(r, 5000, null))]);
+const ygoPrintings = (c, lang) => (c.card_sets || []).map(x => ({ code: ygoCodeFor(x.set_code, lang), set: x.set_name, rarity: x.set_rarity, price: x.set_price }));
+
 const yugioh = {
   async search(query, { lang = 'fr', number, setId } = {}) {
     const L = lang === 'fr' ? '&language=fr' : '';
     const out = [];
     if (setId) {
-      const d = await getJSON(`${YGO}/cardinfo.php?cardset=${encodeURIComponent(setId)}${query ? `&fname=${encodeURIComponent(query)}` : ''}${L}`).catch(() => null);
-      (d?.data || []).forEach(c => {
-        const s0 = (c.card_sets || []).find(x => x.set_name === setId) || c.card_sets?.[0];
-        out.push({
-          game: 'yugioh', apiId: String(c.id), lang, name: c.name, number: s0?.set_code || '', set: s0?.set_name,
-          rarity: s0?.set_rarity, thumb: c.card_images?.[0]?.image_url_small || ygoImg(c.id, true), extra: { setCode: s0?.set_code },
-        });
-      });
-      return rank(out, { query, number }).slice(0, 300);
+      // Liste complète de la série : demandée en français, elle n'aurait que les cartes déjà traduites
+      // (40 sur 124 pour Magnificent Maestros à sa sortie)
+      const all = await setCards('yugioh', lang, { set: setId }), q = fold(query);
+      const hits = all.filter(r => !q || fold(r.name).includes(q) || fold(r.altName).includes(q));
+      const list = (hits.length ? hits : all.filter(r => Math.max(similarity(query, r.name), similarity(query, r.altName)) > 0.6)).map(r => ({ ...r }));
+      return rank(list, { query, number }).slice(0, 300);
     }
     const code = String(number || '').toUpperCase().replace(/\s/g, '');
     // Catalogue local : codes de toutes les langues, noms FR et EN mélangés, fautes de frappe tolérées
@@ -583,15 +616,20 @@ const yugioh = {
     if (!c) throw new Error('not found');
     const sets = c.card_sets || [];
     // même impression quelle que soit la langue du code (LDS2-FR015 = LDS2-EN015), puis même rareté
-    const same = sets.filter(x => x.set_code === extra?.setCode || sameYgoCode(x.set_code, extra?.setCode));
+    const byCode = sets.filter(x => extra?.setCode && (ygoCodeFor(x.set_code, 'en') === ygoCodeFor(extra.setCode, 'en') || sameYgoCode(x.set_code, extra.setCode)));
+    // carte pas encore traduite par la source : nom français du catalogue s'il existe
+    const cat = lang === 'fr' ? await ygoNames() : null;
+    const inSet = byCode.filter(x => x.set_name === extra?.set); // une réédition peut reprendre le même code
+    const same = (inSet.length ? inSet : byCode).sort((a, b) => ygoRank(a.set_rarity) - ygoRank(b.set_rarity));
     const s = same.find(x => x.set_rarity === extra?.rarity) || same[0] || sets[0];
+    const printings = ygoPrintings(c, lang);
     const art = c.card_images?.find(i => String(i.id) === String(extra?.imageId)) || c.card_images?.[0];
     return {
-      game: 'yugioh', apiId: String(c.id), lang, name: c.name,
+      game: 'yugioh', apiId: String(c.id), lang, name: (cat && ygoName(cat, String(c.id), lang)) || c.name,
       number: ygoCodeFor(s?.set_code || '', lang), printUnsure: !same.length && sets.length > 1, set: s?.set_name || c.type, setId: s?.set_code?.split('-')[0] || null,
       rarity: s?.set_rarity || null, artist: null,
       image: art?.image_url || ygoImg(c.id), thumb: art?.image_url_small || ygoImg(c.id, true),
-      printings: sets.map(x => ({ code: ygoCodeFor(x.set_code, lang), set: x.set_name, rarity: x.set_rarity, price: x.set_price })),
+      printings, finishes: ygoVersions(printings, s?.set_name),
       pricingRaw: { ...(c.card_prices?.[0] || {}), set_price: s?.set_price },
     };
   },
@@ -705,7 +743,7 @@ const binderCache = {};
 const byNumber = (a, b) => String(a.number).localeCompare(String(b.number), undefined, { numeric: true });
 export function setCards(game, lang, { setId, set }) {
   if (game === 'pokemon') return pokemonSetCards(lang, setId).then(s => [...(s?.cards || [])].sort(byNumber));
-  const key = `${game}|${lang}|${setId || set}`;
+  const key = `${game}|${lang}|${game === 'yugioh' ? set : setId || set}`; // Yu-Gi-Oh! : deux séries peuvent partager un préfixe
   if (binderCache[key]) return binderCache[key];
   const p = (async () => {
     if (game === 'mtg') {
@@ -719,11 +757,20 @@ export function setCards(game, lang, { setId, set }) {
       }
       return out.map(c => mtgNorm(c, 'en')).sort(byNumber);
     }
-    const d = await getJSON(`${YGO}/cardinfo.php?cardset=${encodeURIComponent(set)}`);
-    return (d?.data || []).flatMap(c => (c.card_sets || []).filter(x => x.set_name === set).map(s0 => ({
-      game, apiId: String(c.id), lang, name: c.name, number: s0.set_code, set, rarity: s0.set_rarity,
-      thumb: c.card_images?.[0]?.image_url_small || ygoImg(c.id, true), extra: { setCode: s0.set_code },
-    }))).sort(byNumber);
+    const [d, cat] = await Promise.all([
+      getJSON(`${YGO}/cardinfo.php?cardset=${encodeURIComponent(set)}`),
+      ygoNames(),
+    ]);
+    if (!cat) delete binderCache[key]; // noms français pas encore là : on réessaiera à la prochaine ouverture
+    // une seule entrée par carte : ses raretés et ses codes sont regroupés dans « versions »
+    return (d?.data || []).map(c => {
+      const versions = ygoVersions(ygoPrintings(c, lang), set), main = versions[0];
+      return main && {
+        game, apiId: String(c.id), lang, name: (cat && ygoName(cat, String(c.id), lang)) || c.name, altName: c.name,
+        number: main.code, set, rarity: main.rarity, versions,
+        thumb: c.card_images?.[0]?.image_url_small || ygoImg(c.id, true), extra: { setCode: main.code, rarity: main.rarity, set },
+      };
+    }).filter(Boolean).sort(byNumber);
   })().catch(e => { delete binderCache[key]; throw e; });
   binderCache[key] = p;
   return p;

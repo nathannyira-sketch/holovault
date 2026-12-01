@@ -1,7 +1,7 @@
 import { db } from './db.js';
-import { providers, market, fetchRate, marketLinks, GAMES, listSets, correctNames, warmDictionary, setCards, normNum, setRate, isPromoSet, cardFinishes, PLAYABLE } from './api.js';
+import { providers, market, fetchRate, marketLinks, GAMES, listSets, correctNames, warmDictionary, setCards, normNum, setRate, isPromoSet, cardFinishes, ygoKey, ygoVersions, ygoCodeFor, PLAYABLE } from './api.js';
 import { identify } from './identify.js';
-import { warmCatalog, sameYgoCode } from './catalog.js';
+import { warmCatalog, loadCatalog, ygoName } from './catalog.js';
 import { RATIO } from './rectify.js';
 import { visualScores } from './match.js';
 import * as scanner from './scanner.js';
@@ -28,6 +28,33 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const view = $('#view');
 const sameDay = (a, b) => new Date(a).toDateString() === new Date(b).toDateString();
 const inCollection = c => (c.list || 'collection') === 'collection';
+
+// ---------------------------------------------------------------- ESPACES : Pokémon et Yu-Gi-Oh! sont séparés partout
+const space = () => S.settings.space || S.settings.game;
+const inSpace = c => c.game === space();
+const mineHere = () => S.cards.filter(c => inCollection(c) && inSpace(c));
+function drawGames() {
+  // Magic n'apparaît que s'il reste d'anciennes cartes Magic
+  const list = [...PLAYABLE, ...(S.cards.some(c => c.game === 'mtg') ? ['mtg'] : [])];
+  $('#games').innerHTML = list.map(g => `<button data-g="${g}" class="${g === space() ? 'on' : ''}" aria-pressed="${g === space()}">${GAMES[g].label}</button>`).join('');
+}
+function setSpace(g) {
+  if (PLAYABLE.includes(g)) S.settings.game = g; // le scanner et la recherche suivent
+  if (g !== space()) Object.assign(S, { filter: { q: '', game: 'all', dupes: false }, fanUid: null, back: null, setAt: null, heroShown: null });
+  S.settings.space = g;
+  saveSettings();
+  drawGames();
+}
+// Les cartes Yu-Gi-Oh! sont listées dans la langue choisie, même si une carte a été enregistrée en anglais
+const langOf = g => (g.game === 'yugioh' ? S.settings.cardLang : g.lang || S.settings.cardLang);
+// Met une carte Yu-Gi-Oh! dans une langue : code, éditions et nom
+function setYgoLang(c, lang, cat) {
+  c.lang = lang;
+  c.number = ygoCodeFor(c.number, lang);
+  c.printings = c.printings?.map(p => ({ ...p, code: ygoCodeFor(p.code, lang) }));
+  const name = cat && ['fr', 'en'].includes(lang) && ygoName(cat, String(c.apiId), lang);
+  if (name) c.name = name;
+}
 
 // ---------------------------------------------------------------- argent
 const locale = () => (getLang() === 'fr' ? 'fr-FR' : 'en-US');
@@ -76,9 +103,14 @@ function trendBadge(tr, small = true) {
   return `<span class="trend ${cls} ${small ? 'sm' : ''}">${icon(cls === 'up' ? 'up' : cls === 'down' ? 'down' : 'flat')}${pct(tr)}</span>`;
 }
 // ---------- versions (normale, holo, reverse, 1re édition, motifs, tampons)
+// Clé de la version d'une carte enregistrée : finition (Pokémon), ou code + rareté + série (Yu-Gi-Oh!)
+const finKey = c => (c.game === 'yugioh' ? ygoKey(c) : c.variant || 'normal');
 const finType = c => c.variantType || (['holo', 'reverse', 'first'].includes(c.variant) ? c.variant : 'normal');
 // Nom complet d'une version ; f : version ({ key, type, label, group }) ou carte enregistrée
 function finishName(f) {
+  if (f.game === 'yugioh' && !f.key) {
+    return ygoVersions(f.printings, f.set).find(v => v.key === ygoKey(f))?.label || f.rarity || '—';
+  }
   const key = f.key || f.variant || 'normal', type = f.key ? f.type : finType(f);
   const label = f.key ? f.label : f.variantLabel, group = f.key ? f.group : f.variantGroup;
   if (!label) return t('var_' + (VARIANTS.includes(key) ? key : type));
@@ -93,11 +125,13 @@ function finClass(c) {
   if (tier === 'epic' || tier === 'legend') return 'foil fin-full';
   return type === 'holo' ? 'foil fin-holo' : '';
 }
-const finBadge = (c, always = false) => (c.game === 'pokemon' && (always || finType(c) !== 'normal' || c.variantLabel)
+const finBadge = (c, always = false) => (c.game === 'yugioh' ? (c.rarity ? `<span class="fin-badge">${esc(finishName(c))}</span>` : '') : c.game === 'pokemon' && (always || finType(c) !== 'normal' || c.variantLabel)
   ? `<span class="fin-badge ${c.variantLabel ? 'special' : finType(c)}">${esc(finishName(c))}</span>` : '');
 const slotBadge = f => `<span class="fin-badge ${f.label || f.variantLabel ? 'special' : f.type || finType(f)}">${esc(f.label || f.variantLabel || finishName(f))}</span>`;
 const lightFinishes = l => l?.map(({ pricing, ...f }) => f);
-const setFinish = (c, f, basePricing) => Object.assign(c, {
+const setFinish = (c, f, basePricing) => Object.assign(c, c.game === 'yugioh' ? {
+  number: f.code, rarity: f.rarity, set: f.set, setId: f.code.split('-')[0], pricingRaw: { ...(basePricing || c.pricingRaw), set_price: f.price },
+} : {
   variant: f.key, variantType: f.type, variantLabel: f.label || '', variantGroup: f.group,
   pricingRaw: f.pricing || basePricing, baseCm: basePricing?.cardmarket?.idProduct,
 });
@@ -131,7 +165,11 @@ function pushHistory(c) {
 }
 async function snapshotValue() {
   const col = S.cards.filter(inCollection);
-  const p = { t: Date.now(), eur: sum(col, c => lineValue(c, 'EUR')), usd: sum(col, c => lineValue(c, 'USD')), n: sum(col, c => c.qty || 1) };
+  const p = { t: Date.now(), eur: sum(col, c => lineValue(c, 'EUR')), usd: sum(col, c => lineValue(c, 'USD')), n: sum(col, c => c.qty || 1), by: {} };
+  for (const g of new Set(col.map(c => c.game))) {
+    const l = col.filter(c => c.game === g);
+    p.by[g] = { eur: sum(l, c => lineValue(c, 'EUR')), usd: sum(l, c => lineValue(c, 'USD')) };
+  }
   const h = S.valueHistory;
   if (h.length && sameDay(h[h.length - 1].t, p.t)) h[h.length - 1] = p; else h.push(p);
   if (h.length > 400) h.splice(0, h.length - 400);
@@ -254,6 +292,7 @@ function go() {
   const [r, ...rest] = location.hash.replace(/^#\/?/, '').split('/');
   const name = routes[r] ? r : 'collection';
   try { S.param = decodeURIComponent(rest.join('/')); } catch { S.param = ''; }
+  drawGames();
   if (S.route === 'scan' && name !== 'scan') scanner.stopCamera();
   S.route = name;
   document.body.dataset.route = name;
@@ -317,7 +356,7 @@ function rowHTML(c) {
     <div class="row-main">
       <div class="tile-name">${esc(c.name)} ${(c.qty || 1) > 1 ? `<span class="pill">×${c.qty}</span>` : ''}</div>
       <div class="tile-sub">${esc(c.set || '')}${c.number ? ` · ${esc(c.number)}` : ''}</div>
-      <div class="tile-sub">${c.game === 'pokemon' ? finBadge(c, true) : t('var_' + (c.variant || 'normal'))} ${esc(c.rarity || '')} · ${c.grade ? esc(c.grade) : c.condition || 'NM'}</div>
+      <div class="tile-sub">${c.game === 'yugioh' ? finBadge(c) : `${c.game === 'pokemon' ? finBadge(c, true) : t('var_' + (c.variant || 'normal'))} ${esc(c.rarity || '')}`} · ${c.grade ? esc(c.grade) : c.condition || 'NM'}</div>
     </div>
     <div class="row-side">
       <b>${money(v)}</b>
@@ -348,8 +387,7 @@ function inventoryHTML(items, isCol) {
       <button class="icon-btn" id="toggle-view" aria-label="view">${icon(S.settings.view === 'grid' ? 'list' : 'grid')}</button>
     </div>
     <div class="chips">
-      ${['all', 'pokemon', 'mtg', 'yugioh'].filter(g => g === 'all' || items.some(c => c.game === g)).map(g =>
-        `<button class="chip ${S.filter.game === g ? 'on' : ''}" data-game="${g}">${g === 'all' ? t('all') : GAMES[g].label}</button>`).join('')}
+
       ${isCol ? `<button class="chip ${S.filter.dupes ? 'on' : ''}" id="dupes">${icon('copy')}${t('duplicates')}</button>` : ''}
       ${items.some(c => c.game === 'pokemon') ? `<label class="chip select ${S.filter.finish ? 'on' : ''}">${t('finish')}
         <select id="finish"><option value="">${t('allFinishes')}</option>${['normal', 'holo', 'reverse', 'first', 'special'].map(f =>
@@ -368,8 +406,7 @@ function bindInventory(root, items, list) {
   const draw = () => {
     const q = S.filter.q.trim().toLowerCase();
     const arr = items.filter(c =>
-      (S.filter.game === 'all' || c.game === S.filter.game)
-      && (!S.filter.dupes || !isCol || (c.qty || 1) > 1)
+      (!S.filter.dupes || !isCol || (c.qty || 1) > 1)
       && (!S.filter.finish || c.game === 'pokemon' && (S.filter.finish === 'special' ? !!c.variantLabel : c.variantGroup !== 'special' && finType(c) === S.filter.finish))
       && (!q || `${c.game === 'pokemon' ? finishName(c) : ''} ${c.name} ${c.set} ${c.number} ${c.rarity} ${c.notes || ''}`.toLowerCase().includes(q)));
     sortCards(arr);
@@ -385,11 +422,7 @@ function bindInventory(root, items, list) {
     if (e.target.closest('#empty-search')) openSearch({ list });
   });
   $('#q', root)?.addEventListener('input', e => { S.filter.q = e.target.value; draw(); });
-  $$('.chip[data-game]', root).forEach(b => b.onclick = () => {
-    S.filter.game = b.dataset.game;
-    $$('.chip[data-game]', root).forEach(x => x.classList.toggle('on', x === b));
-    draw();
-  });
+
   $('#dupes', root)?.addEventListener('click', e => { S.filter.dupes = !S.filter.dupes; e.currentTarget.classList.toggle('on', S.filter.dupes); draw(); });
   $('#finish', root)?.addEventListener('change', e => { S.filter.finish = e.target.value; e.target.parentElement.classList.toggle('on', !!S.filter.finish); draw(); });
   $('#sort', root)?.addEventListener('change', e => { S.settings.sort = e.target.value; saveSettings(); draw(); });
@@ -401,7 +434,7 @@ function bindInventory(root, items, list) {
 }
 
 function renderList(list) {
-  const items = S.cards.filter(c => (c.list || 'collection') === list);
+  const items = S.cards.filter(c => (c.list || 'collection') === list && inSpace(c));
   const total = sum(items, c => lineValue(c));
   const count = sum(items, c => c.qty || 1);
   view.innerHTML = `
@@ -414,6 +447,8 @@ function renderList(list) {
 
 // ---------- regroupement par série
 const setKey = c => `${c.game}|${c.game === 'yugioh' ? (c.set || '') : (c.setId || c.set || '')}`;
+// Case du classeur : le numéro, ou la carte elle-même pour Yu-Gi-Oh! (plusieurs raretés et plusieurs codes par carte)
+const slotKey = c => (c.game === 'yugioh' ? `id:${c.apiId}` : normNum(c.number));
 const setMeta = {}; // clé → { logo, total, name } complétés depuis les listes de séries
 
 function groupSets(items) {
@@ -434,13 +469,14 @@ function groupSets(items) {
     if (meta) { g.logo = g.logo || meta.logo; g.total = g.total || meta.total; }
     g.value = sum(g.cards, c => lineValue(c));
     g.count = sum(g.cards, c => c.qty || 1);
-    const nums = new Set(g.cards.map(c => normNum(c.number)));
+    const nums = new Set(g.cards.map(slotKey));
     g.unique = nums.size;
     g.mainOwned = promo || g.game === 'yugioh' ? Math.min(g.unique, g.total || g.unique) : g.total ? [...nums].filter(n => /^\d+$/.test(n) && +n >= 1 && +n <= g.total).length : g.unique;
     g.extra = g.unique - g.mainOwned; // cartes « secrètes » au-delà du total officiel
     g.pct = g.total ? Math.min(1, g.mainOwned / g.total) : null;
     g.last = Math.max(...g.cards.map(c => c.addedAt || 0));
-    g.top = [...g.cards].sort((a, b) => (unitValue(b) || 0) - (unitValue(a) || 0)).slice(0, 3);
+    const byValue = [...g.cards].sort((a, b) => (unitValue(b) || 0) - (unitValue(a) || 0));
+    g.top = byValue.filter((c, i) => byValue.findIndex(x => x.apiId === c.apiId) === i).slice(0, 3); // jamais deux fois la même image
   }
   return [...m.values()];
 }
@@ -455,8 +491,9 @@ async function enrichSets(groups, onDone) {
       const sets = await listSets(game, S.settings.cardLang);
       await Promise.all(missing.filter(g => g.game === game).map(async g => {
         const s = sets.find(x => x.id === (game === 'yugioh' ? g.set : g.setId));
-        const total = game === 'pokemon' && isPromoSet(g.setId)
-          ? (await setCards(game, g.lang || S.settings.cardLang, { setId: g.setId, set: g.set })).length
+        // promos, et Yu-Gi-Oh! (le total officiel compte chaque code) : on compte les cartes du classeur
+        const total = game === 'yugioh' || game === 'pokemon' && isPromoSet(g.setId)
+          ? (await setCards(game, langOf(g), { setId: g.setId, set: g.set })).length
           : s?.total;
         setMeta[g.key] = s ? { logo: s.logo, total } : {};
       }));
@@ -590,8 +627,9 @@ function makeFan(el, items, { start = 0, onFocus, onTap }) {
   return { go: k => { target = k; settle(); } };
 }
 const fanItem = c => ({ c, uid: c.uid, thumb: cardSrc(c), hi: bigSrc(c.image, c.thumb || c.photo), name: c.name });
-function captionHTML(c, qty = c.qty || 1) {
-  return `<div><b>${esc(c.name)}</b><span>${[c.set, c.number && `n° ${c.number}`, c.game === 'pokemon' && finishName(c)].filter(Boolean).map(esc).join(', ')}${qty > 1 ? `, ×${qty}` : ''}</span></div>
+function captionHTML(c, qty = c.qty || 1, versions = '') {
+  return `<div><b>${esc(c.name)}</b><span>${versions ? esc(versions)
+    : `${[c.set, c.number && `n° ${c.number}`, c.game !== 'mtg' && finishName(c)].filter(Boolean).map(esc).join(', ')}${qty > 1 ? `, ×${qty}` : ''}`}</span></div>
     <div class="cap-price"><strong>${money(unitValue(c))}</strong>${trendBadge(trendOf(c))}</div>`;
 }
 
@@ -599,9 +637,14 @@ function captionHTML(c, qty = c.qty || 1) {
 function worthHTML(label, value, extra = '') {
   return `<section class="worth"><div><span>${label}</span><strong ${extra ? 'id="worth-num"' : ''}>${money(value)}</strong></div>${extra}</section>`;
 }
+// Historique du jeu affiché. Les anciens relevés mélangeaient les jeux : utilisables seulement s'il n'y en a qu'un.
+function gameHistory() {
+  const single = new Set(S.cards.filter(inCollection).map(c => c.game)).size < 2;
+  return S.valueHistory.map(p => ({ t: p.t, ...(p.by ? p.by[space()] : single ? { eur: p.eur, usd: p.usd } : {}) }));
+}
 function monthDelta(total) {
   const k = S.settings.currency === 'EUR' ? 'eur' : 'usd';
-  const h = S.valueHistory.filter(p => p[k] != null);
+  const h = gameHistory().filter(p => p[k] != null);
   if (h.length < 2) return '<div></div>';
   const limit = Date.now() - 30 * 864e5, old = h.find(p => p.t >= limit) || h[0];
   if (sameDay(old.t, Date.now())) return '<div></div>';
@@ -626,7 +669,7 @@ function openSet(key) {
 function afterCollection(groups, onSets) {
   // Précharge en douceur la liste de chaque série possédée : les classeurs s'ouvriront sans attente
   const idle = window.requestIdleCallback || (fn => setTimeout(fn, 800));
-  idle(() => sortSets(groups, 'recent').slice(0, 12).forEach(g => setCards(g.game, g.lang || S.settings.cardLang, { setId: g.setId, set: g.set }).catch(() => {})));
+  idle(() => sortSets(groups, 'recent').slice(0, 12).forEach(g => setCards(g.game, langOf(g), { setId: g.setId, set: g.set }).catch(() => {})));
   // Vérification des versions de toutes les cartes : une première fois automatiquement, puis chaque semaine
   if (!S.auditing && navigator.onLine && (!S.settings.auditAt || Date.now() - S.settings.auditAt > 7 * 864e5)) {
     setTimeout(() => auditVersions({ silent: !!S.settings.auditAt }), 1200);
@@ -641,11 +684,11 @@ function emptyCollection(title) {
 
 // ---------- ACCUEIL : l'éventail de tes cartes, puis tes séries en piles
 function renderCollection() {
-  const items = S.cards.filter(inCollection);
+  const items = mineHere();
   if (!items.length) return emptyCollection();
   const groups = groupSets(items);
   const total = sum(items, c => lineValue(c)), count = sum(items, c => c.qty || 1);
-  const flags = flaggedCards();
+  const flags = flaggedCards().filter(inSpace);
   const byValue = (a, b) => (unitValue(b) || 0) - (unitValue(a) || 0);
   const LISTS = {
     top: () => [...items].sort(byValue),
@@ -690,12 +733,12 @@ function renderCollection() {
   const drawShelf = gs => { const s = $('#shelf'); if (s) s.innerHTML = sortSets(gs, 'recent').slice(0, 12).map(g => `<button data-set="${esc(g.key)}">${pileHTML(g, false)}</button>`).join(''); };
   $('#shelf').onclick = e => { const b = e.target.closest('[data-set]'); if (b) openSet(b.dataset.set); };
   drawFan(); drawShelf(groups);
-  afterCollection(groups, () => { if (S.route === 'collection') drawShelf(groupSets(S.cards.filter(inCollection))); });
+  afterCollection(groups, () => { if (S.route === 'collection') drawShelf(groupSets(mineHere())); });
 }
 
 // ---------- SÉRIES : un mur de piles, ou toutes les cartes
 function renderSets() {
-  const items = S.cards.filter(inCollection);
+  const items = mineHere();
   if (!items.length) return emptyCollection(t('tab_sets'));
   const tab = S.setsTab || 'sets';
   view.innerHTML = `
@@ -709,23 +752,26 @@ function renderSets() {
   const groups = groupSets(items);
   const drawWall = gs => { box.innerHTML = `<div class="wall">${sortSets(gs).map(g => `<button data-set="${esc(g.key)}">${pileHTML(g)}</button>`).join('')}</div>`; };
   box.onclick = e => { const b = e.target.closest('[data-set]'); if (b) openSet(b.dataset.set); };
-  $('#set-sort').onchange = e => { S.settings.setSort = e.target.value; saveSettings(); drawWall(groupSets(S.cards.filter(inCollection))); };
+  $('#set-sort').onchange = e => { S.settings.setSort = e.target.value; saveSettings(); drawWall(groupSets(mineHere())); };
   drawWall(groups);
-  afterCollection(groups, () => { if (S.route === 'sets' && box.isConnected) drawWall(groupSets(S.cards.filter(inCollection))); });
+  afterCollection(groups, () => { if (S.route === 'sets' && box.isConnected) drawWall(groupSets(mineHere())); });
 }
 
 // ---------- PAGE D'UNE SÉRIE
 function renderSet() {
   const g = groupSets(S.cards.filter(inCollection)).find(x => x.key === S.param);
   if (!g) { location.replace('#/sets'); return; } // dernière carte supprimée ou lien ancien
+  if (g.game !== space()) { const back = S.back; setSpace(g.game); S.back = back; }
   renderBinder(view, g);
+  // total ou logo pas encore connu (appli rouverte directement sur cette page)
+  enrichSets([g], () => { if (S.route === 'set' && S.param === g.key && !sheets.length && window.scrollY < 80) renderSet(); });
 }
 
 // ---------- classeur d'une série : possédées, manquantes ou classeur complet
 function renderBinder(box, g) {
   const mode = S.binderMode || (S.binderMode = 'owned');
   const owned = new Map();
-  g.cards.forEach(c => { const n = normNum(c.number); owned.set(n, [...(owned.get(n) || []), c]); });
+  g.cards.forEach(c => { const n = slotKey(c); owned.set(n, [...(owned.get(n) || []), c]); });
   const missingCount = g.total ? Math.max(0, g.total - g.mainOwned) : null;
   box.innerHTML = `
     <header class="set-top">
@@ -747,23 +793,30 @@ function renderBinder(box, g) {
     <div id="set-fan"></div>
     ${g.game === 'pokemon' ? `<label class="master-row"><span><b>${t('masterSet')}</b><em id="master-count">${t('masterSetHelp')}</em></span>
       <span class="switch"><input type="checkbox" id="master" ${S.settings.masterSet ? 'checked' : ''}><span></span></span></label>` : ''}
-    <div id="binder" class="binder"></div>`;
+    <div id="binder" class="binder ${g.game === 'yugioh' ? 'ygo' : ''}"></div>`;
 
   const out = $('#binder', box);
   // Vignette légère : image décodée hors du fil principal, pas d'animation par carte
   const img = (src, alt) => `<div class="ph"></div>${src ? `<img src="${esc(src)}" alt="${esc(alt)}" loading="lazy" decoding="async" onerror="this.remove()">` : ''}`;
   const master = () => g.game === 'pokemon' && S.settings.masterSet;
-  const keyOf = c => c.variant || 'normal';
-  const ownedSlot = (cards, fallbackThumb) => {
+  const keyOf = finKey;
+  // Yu-Gi-Oh! : noms des versions possédées (ou de toutes, si la carte manque) et combien il en existe
+  const versionText = (cards, versions) => {
+    if (!cards?.length) return (versions || []).map(v => v.label).join(', ');
+    const names = byFinish(cards).map(cs => { const n = sum(cs, x => x.qty || 1); return `${finishName(cs[0])}${n > 1 ? ` ×${n}` : ''}`; }).join(', ');
+    return versions?.length > 1 ? `${names} (${byFinish(cards).length} ${t('of')} ${versions.length} ${t('versions')})` : names;
+  };
+  const ygoLine = (cards, versions) => (g.game === 'yugioh' ? `<span class="slot-vers">${esc(!cards && versions?.length > 2 ? `${versions.length} ${t('versions')}` : versionText(cards, versions))}</span>` : '');
+  const ownedSlot = (cards, fallbackThumb, i) => {
     const c = cards.slice().sort((a, b) => (unitValue(b) || 0) - (unitValue(a) || 0))[0];
     const qty = sum(cards, x => x.qty || 1);
     // une pastille par version possédée (classeur simple), ou le nom de la version (versions séparées)
     const kinds = [...new Map(cards.map(x => [keyOf(x), x])).values()];
     const tag = g.game !== 'pokemon' ? '' : master() ? slotBadge(c)
       : `<span class="fin-dots">${kinds.map(x => `<i class="fin-swatch fin-${finType(x)} ${x.variantLabel ? 'pattern' : ''}" title="${esc(finishName(x))}"></i>`).join('')}</span>`;
-    return `<button class="slot owned tier-${rarityTier(c)}" data-uid="${c.uid}" data-q="${qty}">
+    return `<button class="slot owned tier-${rarityTier(c)}" data-uid="${c.uid}" data-q="${qty}" ${i != null ? `data-r="${i}"` : ''}>
       <div class="slot-img ${finClass(c)}" ${qty > 1 ? `style="--stack:${copiesShadow(qty)}"` : ''}>${img(c.thumb || c.image || fallbackThumb || c.photo, c.name)}${qty > 1 ? `<span class="qty">×${qty}</span>` : ''}${tag}</div>
-      <span class="slot-num">#${esc(c.number || '?')}</span><span class="slot-price">${money(unitValue(c))}</span>
+      <span class="slot-num">#${esc(c.number || '?')}</span><span class="slot-price">${money(unitValue(c))}</span>${ygoLine(cards, all?.[i]?.versions)}
     </button>`;
   };
   // exemplaires possédés regroupés par numéro, puis par version si les versions sont séparées
@@ -798,9 +851,12 @@ function renderBinder(box, g) {
     }
     const items = $$(m === 'all' ? '.slot' : `.slot.${m}`, out).map(el => {
       const src = $('img', el)?.getAttribute('src') || '';
-      if (el.dataset.uid) return { ...fanItem(uids.get(el.dataset.uid)), thumb: src, qty: +el.dataset.q || 1 };
+      if (el.dataset.uid) {
+        const c = uids.get(el.dataset.uid);
+        return { ...fanItem(c), thumb: src, qty: +el.dataset.q || 1, vers: c.game === 'yugioh' ? versionText(owned.get(slotKey(c)), all?.[el.dataset.r]?.versions) : '' };
+      }
       const r = all[+el.dataset.miss];
-      return { r, fin: el.dataset.fin, finName: $('.fin-badge', el)?.textContent, thumb: src, hi: bigSrc(null, r.thumb), name: r.name, missing: true };
+      return { r, fin: el.dataset.fin, finName: r.versions ? versionText(null, r.versions) : $('.fin-badge', el)?.textContent, thumb: src, hi: bigSrc(null, r.thumb), name: r.name, missing: true };
     });
     if (!items.length) { wrap.innerHTML = `<div class="fan-empty"><p>${t('nothingMissing')}</p></div>`; return; }
     wrap.innerHTML = `<div class="fan"></div><div class="cap"></div>${items.length > 4 ? `<input class="fan-range" type="range" min="0" max="${items.length - 1}" aria-label="${t('browseSet')}">` : ''}`;
@@ -814,8 +870,8 @@ function renderBinder(box, g) {
         S.setAt = { place, k };
         if (range) range.value = k;
         const cap = $('.cap', wrap);
-        cap.innerHTML = it.c ? captionHTML(it.c, it.qty)
-          : `<div><b>${esc(it.name)}</b><span>${[`n° ${it.r.number}`, it.finName, it.r.rarity].filter(Boolean).map(esc).join(', ')}</span></div><button class="btn primary">${t('addShort')}</button>`;
+        cap.innerHTML = it.c ? captionHTML(it.c, it.qty, it.vers)
+          : `<div><b>${esc(it.name)}</b><span>${[`n° ${it.r.number}`, it.finName, !it.r.versions && it.r.rarity].filter(Boolean).map(esc).join(', ')}</span></div><button class="btn primary">${t('addShort')}</button>`;
         const b = $('.btn', cap);
         if (b) b.onclick = () => tap(it);
       },
@@ -826,7 +882,7 @@ function renderBinder(box, g) {
 
   const missingSlot = (r, i, f) => `<button class="slot missing" data-miss="${i}" ${f ? `data-fin="${esc(f.key)}"` : ''}>
         <div class="slot-img">${img(r.thumb, r.name)}${f ? slotBadge(f) : ''}<span class="slot-add">+</span></div>
-        <span class="slot-num">#${esc(r.number)}</span><span class="slot-name">${esc(r.name)}</span>
+        <span class="slot-num">#${esc(r.number)}</span><span class="slot-name">${esc(r.name)}</span>${ygoLine(null, r.versions)}
       </button>`;
   let build = 0;
   const draw = async () => {
@@ -840,7 +896,7 @@ function renderBinder(box, g) {
 
   // 2) dès que la liste de la série arrive : le classeur complet (possédées + manquantes), dans l'ordre
   try {
-    const list = await setCards(g.game, g.lang || S.settings.cardLang, { setId: g.setId, set: g.set });
+    const list = await setCards(g.game, langOf(g), { setId: g.setId, set: g.set });
     // versions séparées : il faut d'abord savoir quelles versions existent pour chaque carte
     const fins = master() ? await setFinishes(g.setId || g.key, list, (k, total) => {
       if (run === build && count) count.textContent = `${t('masterLoading')} ${k}/${total}`;
@@ -850,10 +906,10 @@ function renderBinder(box, g) {
     const seen = new Set();
     let have = 0, total = 0;
     const html = all.map((r, i) => {
-      const n = normNum(r.number);
+      const n = slotKey(r);
       const mine = owned.get(n) || [];
       if (mine.length) seen.add(n);
-      if (!fins) return mine.length ? ownedSlot(mine, r.thumb) : missingSlot(r, i);
+      if (!fins) return mine.length ? ownedSlot(mine, r.thumb, i) : missingSlot(r, i);
       // une case par version (hors éditions spéciales à tampon, affichées seulement si possédées)
       const keys = (fins[r.apiId] || []).filter(f => f.group !== 'special');
       if (!keys.length) { total++; if (mine.length) have++; return mine.length ? byFinish(mine).map(cs => ownedSlot(cs, r.thumb)).join('') : missingSlot(r, i); }
@@ -866,7 +922,7 @@ function renderBinder(box, g) {
     }).join('');
     if (count && fins) count.textContent = `${have}/${total} ${t('finishesOwned')}`;
     // cartes possédées absentes de la liste officielle (numérotation différente, promo…)
-    const extra = ownedSorted().filter(cs => !seen.has(normNum(cs[0].number))).map(cs => ownedSlot(cs)).join('');
+    const extra = ownedSorted().filter(cs => !seen.has(slotKey(cs[0]))).map(cs => ownedSlot(cs)).join('');
     out.innerHTML = html + extra + `<div class="empty small binder-empty" hidden><p>${t('nothingMissing')}</p></div>`;
     setMode(S.binderMode);
   } catch {
@@ -1021,7 +1077,7 @@ async function renderScan() {
   const bindLock = () => { const u = $('#unlock'); if (u) u.onclick = () => { delete S.settings.setLock[S.settings.game]; saveSettings(); $('#lock-slot').innerHTML = ''; }; };
   bindLock();
   $$('#game-seg button').forEach(b => b.onclick = () => {
-    S.settings.game = b.dataset.g; saveSettings();
+    setSpace(b.dataset.g);
     $$('#game-seg button').forEach(x => x.classList.toggle('on', x === b));
     $('#guide').className = `scan-guide ${b.dataset.g}`;
     $('#guide').style.setProperty('--ratio', RATIO[b.dataset.g]);
@@ -1236,7 +1292,7 @@ function openSearch(o = {}) {
         <div class="result-main">
           <div class="tile-name">${esc(r.name)}</div>
           <div class="tile-sub">${esc(r.set || '')}</div>
-          <div class="tile-sub">${r.number ? `#${esc(r.number)}${r.setTotal ? '/' + r.setTotal : ''}` : ''} ${r.rarity ? '· ' + esc(r.rarity) : ''}</div>
+          <div class="tile-sub">${r.number ? `#${esc(r.number)}${r.setTotal ? '/' + r.setTotal : ''}` : ''} ${r.versions?.length > 1 ? `· ${r.versions.length} ${t('versions')}` : r.rarity ? '· ' + esc(r.rarity) : ''}</div>
           ${r.best ? `<div class="best-tag">${icon('sparkles')}${t('bestMatch')}</div>` : ''}
         </div>
         ${r.numMatch ? `<span class="badge-match">${icon('check')}${t('numberMatch')}</span>` : icon('plus', 'add-ic')}
@@ -1321,22 +1377,31 @@ function openSearch(o = {}) {
 
 // ---------------------------------------------------------------- AJOUT
 function defaultVariant(d) {
+  if (d.game === 'yugioh') return 'normal';
   if (d.finishes?.length) return (d.finishes.find(f => f.group === 'base') || d.finishes[0]).key;
   const v = d.variantsAvailable;
   if (v && !v.normal && v.holo) return 'holo';
   return 'normal';
 }
 
-// Un même code peut exister en plusieurs raretés : on retrouve l'impression par code ET rareté
-function printingIndex(c) {
-  const same = p => p.code === c.number || sameYgoCode(p.code, c.number);
-  const i = c.printings.findIndex(p => same(p) && p.rarity === c.rarity);
-  return i >= 0 ? i : c.printings.findIndex(same);
+
+// Yu-Gi-Oh! : choix de la série dans laquelle la carte est sortie (ses raretés sont choisies ensuite, en piles)
+function printingHTML(c, isNew) {
+  if (c.game !== 'yugioh' || !c.printings?.length) return '';
+  const sets = [...new Map(c.printings.map(p => [p.set, p])).values()];
+  if (sets.length < 2) return '';
+  const known = sets.some(p => p.set === c.set);
+  return `<div class="field print-field">
+    ${isNew && c.printUnsure ? `<div class="v-warn print-warn">${icon('info')}<div><b>${t('printUnsureTitle')}</b><span>${t('printUnsureText')}</span></div></div>` : ''}
+    <label for="f-printing">${t('printing')}</label>
+    <select id="f-printing" data-field="printing" class="input">${known ? '' : `<option value="" selected>${esc(c.set || '—')}</option>`}${sets.map(p =>
+      `<option value="${esc(p.set)}" ${p.set === c.set ? 'selected' : ''}>${esc(p.set)} (${esc(String(p.code).split('-')[0])})</option>`).join('')}</select>
+  </div>`;
 }
 
 function fieldsHTML(c, { isNew } = {}) {
-  // Pokémon : les versions sont gérées à part (une carte par version)
-  const picker = c.game === 'pokemon' && c.finishes?.length;
+  // Pokémon et Yu-Gi-Oh! : les versions sont gérées à part (une carte par version)
+  const picker = c.game === 'pokemon' ? c.finishes?.length : c.game === 'yugioh' && c.printings?.length;
   const variants = c.game === 'yugioh' || picker ? ['normal'] : VARIANTS.filter(v => c.game !== 'mtg' || v === 'normal' || v === 'holo');
   return `
   <div class="fields">
@@ -1348,11 +1413,7 @@ function fieldsHTML(c, { isNew } = {}) {
       <label>${t('variant')}</label>
       <div class="seg small" data-field="variant">${variants.map(v => `<button type="button" data-v="${v}" class="${(c.variant || 'normal') === v ? 'on' : ''}">${t(c.game === 'mtg' && v === 'holo' ? 'var_foil' : 'var_' + v)}</button>`).join('')}</div>
     </div>` : ''}
-    ${c.printings?.length > 1 ? `<div class="field">
-      ${isNew && c.printUnsure ? `<div class="v-warn print-warn">${icon('info')}<div><b>${t('printUnsureTitle')}</b><span>${t('printUnsureText')}</span></div></div>` : ''}
-      <label>${t('printing')}</label>
-      <select data-field="printing" class="input">${c.printings.map((p, i) => `<option value="${i}" ${i === printingIndex(c) ? 'selected' : ''}>${esc(p.code)} — ${esc(p.rarity || '')} (${esc(p.set)})</option>`).join('')}</select>
-    </div>` : ''}
+
     <div class="field">
       <label>${t('condition')}</label>
       <div class="seg small cond" data-field="condition">${Object.keys(COND).map(k => `<button type="button" data-v="${k}" class="${(c.condition || 'NM') === k ? 'on' : ''}" title="${t('cond_' + k)}">${k}</button>`).join('')}</div>
@@ -1396,12 +1457,15 @@ function bindFields(root, c, onChange) {
       const f = inp.dataset.field;
       let v = inp.value;
       if (f === 'printing') {
-        const p = c.printings[+v];
+        // autre série : on garde la même rareté si elle y existe, sinon la plus courante
+        const list = ygoVersions(c.printings, v), p = list.find(x => x.rarity === c.rarity) || list[0];
+        if (!p) return;
         c.printUnsure = false;
         $('.print-warn', root)?.remove();
-        if (p) { c.number = p.code; c.set = p.set; c.rarity = p.rarity; c.setId = p.code.split('-')[0]; c.pricingRaw = { ...c.pricingRaw, set_price: p.price }; }
+        setFinish(c, p);
       } else if (f === 'purchase') c.purchase = v === '' ? null : +v;
       else if (f === 'customValue') { c.customValue = v === '' ? null : +v; c.customCur = S.settings.currency; }
+      else if (f === 'lang' && c.game === 'yugioh') { setYgoLang(c, v); loadCatalog('yugioh').catch(() => null).then(cat => { setYgoLang(c, v, cat); onChange(c, f); }); return; }
       else c[f] = v.trim ? v.trim() : v;
       onChange(c, f);
     });
@@ -1435,7 +1499,7 @@ function priceHTML(c) {
   <div class="price-card">
     <div class="price-main">
       <div>
-        <div class="muted small">${custom ? t('customValue') : t('estValue')}${c.game === 'pokemon' && c.finishes ? ` · ${esc(finishName(c))}` : ''}</div>
+        <div class="muted small">${custom ? t('customValue') : t('estValue')}${c.game === 'pokemon' && c.finishes || c.game === 'yugioh' && c.rarity ? ` · ${esc(finishName(c))}` : ''}</div>
         <div class="price-big">${money(v)}</div>
         <div class="muted small">${!custom && f !== 1 ? `${t('condAdjusted')} (${c.condition} ×${f})` : ''}${(c.qty || 1) > 1 ? ` · ×${c.qty} = <b>${money((v || 0) * c.qty)}</b>` : ''}</div>
       </div>
@@ -1528,7 +1592,7 @@ function versionsHTML(c, versions, { review = false } = {}) {
 }
 
 // ---------------------------------------------------------------- VERSIONS (normale, holo, reverse…)
-const sameFinish = (c, key) => x => x.game === c.game && x.apiId === c.apiId && (x.variant || 'normal') === key
+const sameFinish = (c, key) => x => x.game === c.game && x.apiId === c.apiId && finKey(x) === key
   && (x.list || 'collection') === (c.list || 'collection');
 const ownedCount = (c, key) => sum(S.cards.filter(sameFinish(c, key)), x => x.qty || 1);
 const finishValue = (c, f, base) => unitValue(setFinish({ ...c, customValue: null, grade: null }, f, base));
@@ -1539,9 +1603,10 @@ function finishRows(c, finishes, base, { counts, current } = {}) {
   const row = f => {
     const n = ownedCount(c, f.key), k = counts ? counts.get(f.key) || 0 : n, all = counts ? n + k : n;
     const name = esc(finishName(f));
-    return `<div class="ver ${all ? '' : 'none'} ${f.key === (counts ? c.variant : current) ? 'on' : ''}" data-fin="${esc(f.key)}" style="--stack:${copiesShadow(all)}">
+    const ygo = c.game === 'yugioh';
+    return `<div class="ver ${all ? '' : 'none'} ${f.key === (counts ? finKey(c) : current) ? 'on' : ''} ${ygo ? 'ygo' : ''}" data-fin="${esc(f.key)}" style="--stack:${copiesShadow(all)}">
       <button type="button" class="ver-top"><span class="ver-img ${finClass(setFinish({ ...c }, f, base))}">${thumbImg(cardSrc(c))}</span>
-        <b>${f.group === 'pattern' ? esc(f.label) : name}</b><span>${money(finishValue(c, f, base))}</span>${counts && n ? `<em>${t('inCollection')} ×${n}</em>` : ''}</button>
+        <b>${ygo ? esc(f.rarity || '—') : f.group === 'pattern' ? esc(f.label) : name}</b><span>${ygo ? esc(f.code) : money(finishValue(c, f, base))}</span>${counts && n ? `<em>${t('inCollection')} ×${n}</em>` : ''}</button>
       <div class="stepper sm"><button type="button" data-d="-1" aria-label="${t('removeOne')} ${name}" ${k ? '' : 'disabled'}>${icon('minus')}</button><output>${k}</output><button type="button" data-d="1" aria-label="${t('addOne')} ${name}">${icon('plus')}</button></div>
     </div>`;
   };
@@ -1550,12 +1615,12 @@ function finishRows(c, finishes, base, { counts, current } = {}) {
     <h3>${t(counts ? 'whichFinish' : 'myVersions')}</h3>
     <div class="vers">${main.map(row).join('')}</div>
     ${special.length ? `<details class="fin-special" ${special.some(f => counts?.get(f.key)) ? 'open' : ''}><summary>${t('specialFinishes')} (${special.length})</summary><div class="vers">${special.map(row).join('')}</div></details>` : ''}
-    <details class="fin-help"><summary>${icon('info')}${t('finishHelp')}</summary>
+    ${c.game === 'yugioh' ? `${finishes.length > 1 ? `<p class="ygo-note">${t('ygoPriceNote')}</p>` : ''}</section>` : `<details class="fin-help"><summary>${icon('info')}${t('finishHelp')}</summary>
       <p><span class="fin-swatch fin-normal"></span><span>${t("finishHelp_normal")}</span></p>
       <p><span class="fin-swatch fin-holo"></span><span>${t("finishHelp_holo")}</span></p>
       <p><span class="fin-swatch fin-reverse"></span><span>${t("finishHelp_reverse")}</span></p>
     </details>
-  </section>`;
+  </section>`}`;
 }
 
 // Redessine les versions sans perdre le défilement ni les volets ouverts
@@ -1576,12 +1641,14 @@ async function openAdd(r, { photo, list, finish } = {}) {
   // Pokémon : versions de la carte et quantité à ajouter pour chacune
   let finishes = null, base = null, counts = null;
   const initFinishes = x => {
-    finishes = x.finishes?.length && c.game === 'pokemon' ? x.finishes : null;
+    finishes = x.finishes?.length && c.game !== 'mtg' ? x.finishes : null;
+    if (c.game === 'yugioh') delete c.finishes; // déjà présentes dans « printings »
     if (!finishes) return;
     base = x.pricingRaw;
-    const f = finishes.find(y => y.key === finish) || finishes.find(y => y.key === defaultVariant(x));
+    const key = c.game === 'yugioh' ? finKey(c) : defaultVariant(x);
+    const f = finishes.find(y => y.key === finish) || finishes.find(y => y.key === key) || finishes[0];
     counts = new Map([[f.key, 1]]);
-    c.finishes = lightFinishes(finishes);
+    if (c.game === 'pokemon') c.finishes = lightFinishes(finishes);
     setFinish(c, f, base);
   };
   initFinishes(d);
@@ -1600,6 +1667,7 @@ async function openAdd(r, { photo, list, finish } = {}) {
         <div id="owned"></div>
       </div>
     </div>
+    ${printingHTML(c, true)}
     <div id="finishes"></div>
     <div id="price">${priceHTML(c)}</div>
     <div id="versions"></div>
@@ -1607,7 +1675,10 @@ async function openAdd(r, { photo, list, finish } = {}) {
     <div class="sticky-actions"><button class="btn primary block" id="add-btn">${icon('plus')}<span>${t('add')}</span></button></div>`;
     bindTilt(body);
     refreshOwned();
-    bindFields(body, c, () => { $('#price', body).innerHTML = priceHTML(c); drawFinishes(); refreshOwned(); });
+    bindFields(body, c, (_, field) => {
+      if (field === 'printing') { finish = null; initFinishes({ finishes: ygoVersions(c.printings, c.set), pricingRaw: c.pricingRaw }); return render(); }
+      $('#price', body).innerHTML = priceHTML(c); drawFinishes(); refreshOwned();
+    });
     drawFinishes();
     $('#finishes', body).onclick = e => {
       const row = e.target.closest('[data-fin]');
@@ -1693,6 +1764,7 @@ async function openAdd(r, { photo, list, finish } = {}) {
     finishAdd(before, progressOf);
   };
   const finishAdd = (before, progressOf) => {
+    if (c.game !== space() && S.route !== 'scan') { setSpace(c.game); if (S.route === 'set') location.hash = '#/sets'; } // on montre l'espace de la carte ajoutée
     navigator.vibrate?.([20, 40, 20]);
     toast(`${icon('check')} <b>${esc(c.name)}</b> ${t(c.list === 'wishlist' ? 'addedWish' : 'added')}`, 'ok');
     if (c.list !== 'wishlist') celebrate(before, progressOf(), c.set || '');
@@ -1722,6 +1794,7 @@ function openCard(id, { review = false } = {}) {
       </div>
     </div>
     ${c.photo && c.image ? `<details class="my-photo" ${review ? 'open' : ''}><summary>${icon('image')} ${t('myScan')}</summary><img src="${c.photo}" alt=""></details>` : ''}
+    ${printingHTML(c)}
     <div id="finishes"></div>
     <div id="versions"></div>
     <div id="price">${priceHTML(c)}</div>
@@ -1735,31 +1808,38 @@ function openCard(id, { review = false } = {}) {
     </div>`;
     bindTilt(body);
     let redrawFinishes = null;
-    bindFields(body, c, async () => { dirty = true; $('#price', body).innerHTML = priceHTML(c); await saveCard(c); redrawFinishes?.(); });
+    bindFields(body, c, async (_, field) => {
+      dirty = true; $('#price', body).innerHTML = priceHTML(c); await saveCard(c);
+      if (field === 'printing' || field === 'lang' && c.game === 'yugioh') return fill();
+      redrawFinishes?.();
+    });
 
-    // Normale, holo, reverse… : ajouter une autre version, ou corriger celle de cette carte
-    if (c.game === 'pokemon') providers.pokemon.getDetails(c.apiId, c.lang).then(d => {
-      if (!body.isConnected || !S.cards.includes(c) || !d.finishes?.length) return;
-      const box = $('#finishes', body), key0 = c.variant || 'normal';
+    // Normale, holo, reverse, ou raretés Yu-Gi-Oh! : ajouter une autre version, ou corriger celle de cette carte
+    const details = c.game === 'pokemon' ? providers.pokemon.getDetails(c.apiId, c.lang)
+      : c.game === 'yugioh' ? Promise.resolve({ finishes: ygoVersions(c.printings, c.set), pricingRaw: c.pricingRaw }) : null;
+    details?.then(d => {
+      if (!body.isConnected || !S.cards.includes(c) || (!d.finishes?.length && !c.printings?.length)) return;
+      const box = $('#finishes', body), key0 = finKey(c);
       // carte enregistrée avant la gestion des versions : on la rattache à la bonne
-      if (!c.finishes) {
+      if (c.game === 'pokemon' && !c.finishes) {
         applyPricing(c, d);
         saveCard(c); dirty = true;
         if (c.variant !== key0) return fill();
       }
       // version notée qui ne figure pas (ou plus) dans la base : on la laisse dans la liste
-      if (!d.finishes.some(f => f.key === (c.variant || 'normal'))) {
-        d.finishes.unshift({ key: c.variant || 'normal', type: finType(c), label: c.variantLabel || undefined, group: 'base', pricing: c.pricingRaw?.own ? c.pricingRaw : undefined });
+      if (!d.finishes.some(f => f.key === finKey(c))) {
+        d.finishes.unshift(c.game === 'yugioh' ? { key: finKey(c), type: 'normal', group: 'base', label: c.rarity || '—', code: c.number || '', rarity: c.rarity || '', set: c.set, price: c.pricingRaw?.set_price }
+          : { key: c.variant || 'normal', type: finType(c), label: c.variantLabel || undefined, group: 'base', pricing: c.pricingRaw?.own ? c.pricingRaw : undefined });
       }
       const draw = redrawFinishes = () => {
-        keepFinishes(box, finishRows(c, d.finishes, d.pricingRaw, { current: c.variant || 'normal' })
-          + `<label class="fin-fix">${t('fixFinish')} <select>${d.finishes.map(f => `<option value="${esc(f.key)}" ${f.key === (c.variant || 'normal') ? 'selected' : ''}>${esc(finishName(f))}</option>`).join('')}</select></label>`);
+        keepFinishes(box, finishRows(c, d.finishes, d.pricingRaw, { current: finKey(c) })
+          + `<label class="fin-fix" ${d.finishes.length < 2 ? 'hidden' : ''}>${t('fixFinish')} <select>${d.finishes.map(f => `<option value="${esc(f.key)}" ${f.key === finKey(c) ? 'selected' : ''}>${esc(finishName(f))}</option>`).join('')}</select></label>`);
         $('select', box).onchange = async e => {
           const f = d.finishes.find(x => x.key === e.target.value);
           // déjà une carte identique dans cette version : on regroupe les exemplaires
           const twin = S.cards.find(x => x !== c && sameFinish(c, f.key)(x) && x.condition === c.condition && (x.grade || '') === (c.grade || ''));
           setFinish(c, f, d.pricingRaw);
-          c.finishes = lightFinishes(d.finishes);
+          if (c.game === 'pokemon') c.finishes = lightFinishes(d.finishes);
           if (twin) {
             c.qty = (c.qty || 1) + (twin.qty || 1);
             if (c.purchase == null) c.purchase = twin.purchase;
@@ -1783,9 +1863,9 @@ function openCard(id, { review = false } = {}) {
         if (!btn) {
           // voir la version : son reflet sur la grande carte et son prix (ou sa fiche si on la possède)
           const mine = S.cards.find(sameFinish(c, f.key));
-          if (mine && mine !== c && f.key !== (c.variant || 'normal')) { closeSheet(); setTimeout(() => openCard(mine.uid), 360); return; }
+          if (mine && mine !== c && f.key !== finKey(c)) { closeSheet(); setTimeout(() => openCard(mine.uid), 360); return; }
           const look = setFinish({ ...c, customValue: null, grade: null }, f, d.pricingRaw);
-          const shown = f.key === (c.variant || 'normal') ? c : look;
+          const shown = f.key === finKey(c) ? c : look;
           $('.holo-card', body).outerHTML = cardVisual(shown, 'lg');
           $('#price', body).innerHTML = priceHTML(shown);
           $$('.ver', box).forEach(x => x.classList.toggle('on', x === row));
@@ -1813,10 +1893,10 @@ function openCard(id, { review = false } = {}) {
           if (x === c) closeSheet();
           return;
         }
-        if (f.key === (c.variant || 'normal')) { c.qty = (c.qty || 1) + 1; await saveCard(c); return refresh(); }
+        if (f.key === finKey(c)) { c.qty = (c.qty || 1) + 1; await saveCard(c); return refresh(); }
         const x = setFinish({
           ...c, uid: newId(), qty: 1, history: [], photo: null, purchase: null, grade: '', notes: '', customValue: null,
-          condition: 'NM', addedAt: Date.now(), finishes: lightFinishes(d.finishes),
+          condition: 'NM', addedAt: Date.now(), finishes: c.game === 'pokemon' ? lightFinishes(d.finishes) : undefined,
         }, f, d.pricingRaw);
         const same = S.cards.find(y => sameFinish(x, f.key)(y) && y.condition === 'NM' && !y.grade);
         if (same) { same.qty = (same.qty || 1) + 1; await saveCard(same); } else { pushHistory(x); await saveCard(x); }
@@ -1858,7 +1938,7 @@ function openCard(id, { review = false } = {}) {
     $('#c-refresh', body).onclick = async e => {
       const b = e.currentTarget; b.classList.add('loading');
       try {
-        const d = await providers[c.game].getDetails(c.apiId, c.lang, { setCode: c.number, rarity: c.rarity });
+        const d = await providers[c.game].getDetails(c.apiId, c.lang, { setCode: c.number, rarity: c.rarity, set: c.set });
         applyPricing(c, d); c.priceUpdated = Date.now();
         pushHistory(c); await saveCard(c); dirty = true;
         $('#price', body).innerHTML = priceHTML(c);
@@ -1992,7 +2072,7 @@ async function openReview() {
 
 // ---------------------------------------------------------------- STATS
 function renderStats() {
-  const col = S.cards.filter(inCollection);
+  const col = mineHere();
   if (!col.length) {
     view.innerHTML = `<h1 class="page-title">${t('tab_stats')}</h1>${emptyHTML('collection')}`;
     $('#empty-search')?.addEventListener('click', () => openSearch({}));
@@ -2013,9 +2093,12 @@ function renderStats() {
   const mpts = withAvg.length ? [['30 j', mk('avg30')], ['7 j', mk('avg7')], ['24 h', mk('avg1')], [t('now'), mk('eur')]] : [];
   const m30 = mpts.length ? (mpts[3][1] - mpts[0][1]) / (mpts[0][1] || 1) : null;
 
-  const vh = S.valueHistory.filter(p => p[k] != null);
+  // pas encore assez de relevés pour ce jeu : on montre l'historique de toutes les cartes, en le précisant
+  const own = gameHistory().filter(p => p[k] != null), allHist = S.valueHistory.filter(p => p[k] != null);
+  const mixed = own.length < 2 && allHist.length >= 2, vh = mixed ? allHist : own;
 
-  const byGame = Object.keys(GAMES).map(g => ({ label: GAMES[g].label, color: GAMES[g].color, value: sum(col.filter(c => c.game === g), c => lineValue(c)) })).filter(x => x.value > 0);
+  const all = S.cards.filter(inCollection), totalAll = sum(all, c => lineValue(c));
+  const byGame = Object.keys(GAMES).map(g => ({ label: GAMES[g].label, color: GAMES[g].color, value: sum(all.filter(c => c.game === g), c => lineValue(c)) })).filter(x => x.value > 0);
   const rarity = {};
   col.forEach(c => { const r = c.rarity || '—'; rarity[r] = (rarity[r] || 0) + lineValue(c); });
   const rarityItems = Object.entries(rarity).sort((a, b) => b[1] - a[1]).slice(0, 7).map(([label, value]) => ({ label: esc(label), value }));
@@ -2053,7 +2136,7 @@ function renderStats() {
     </section>` : ''}
 
     <section class="panel">
-      <div class="panel-head"><h3>${t('valueHistory')}</h3><span class="muted small">${vh.length} ${t('points')}</span></div>
+      <div class="panel-head"><h3>${t('valueHistory')}</h3><span class="muted small">${mixed ? t('allGames') : `${vh.length} ${t('points')}`}</span></div>
       ${vh.length >= 2 ? lineChart(vh.slice(-60).map(p => ({ v: p[k] })), { labels: vh.slice(-60).map((p, i, a) => (i === 0 || i === a.length - 1 ? new Date(p.t).toLocaleDateString(locale(), { day: 'numeric', month: 'short' }) : '')), color: '#d9b56c', fmt: x => money(x) }) : `<p class="muted small">${t('historyHelp')}</p>`}
     </section>
 
@@ -2071,8 +2154,8 @@ function renderStats() {
     <div class="two-col">
       ${byGame.length > 1 ? `<section class="panel">
         <div class="panel-head"><h3>${t('byGame')}</h3></div>
-        <div class="donut-wrap">${donut(byGame, { center: money(total) })}
-          <div class="legend">${byGame.map(g => `<div><i style="background:${g.color}"></i>${g.label}<b>${Math.round(g.value / total * 100)} %</b></div>`).join('')}</div></div>
+        <div class="donut-wrap">${donut(byGame, { center: money(totalAll) })}
+          <div class="legend">${byGame.map(g => `<div><i style="background:${g.color}"></i>${g.label}<b>${Math.round(g.value / totalAll * 100)} %</b></div>`).join('')}</div></div>
       </section>` : ''}
       <section class="panel">
         <div class="panel-head"><h3>${t('byRarity')}</h3></div>
@@ -2118,7 +2201,7 @@ function renderSettings() {
       <div class="set-item"><div><b>${t('appLanguage')}</b></div>${seg('uiLang', s.uiLang, [['fr', 'Français'], ['en', 'English']])}</div>
       <div class="set-item"><div><b>${t('cardLanguage')}</b><p class="muted small">${t('cardLanguageHelp')}</p></div>${seg('cardLang', s.cardLang, [['fr', 'FR'], ['en', 'EN']])}</div>
       <div class="set-item"><div><b>${t('currency')}</b><p class="muted small">1 USD = ${s.rate.toFixed(3)} EUR</p></div>${seg('currency', s.currency, [['EUR', '€ EUR'], ['USD', '$ USD']])}</div>
-      <div class="set-item"><div><b>${t('defaultGame')}</b></div>${seg('game', s.game, PLAYABLE.map(k => [k, GAMES[k].short]))}</div>
+
       <div class="set-item"><div><b>${t('condAdjust')}</b><p class="muted small">${t('condAdjustHelp')}</p></div>${toggle('condAdjust', s.condAdjust)}</div>
       <div class="set-item"><div><b>${t('autoRefresh')}</b><p class="muted small">${t('autoRefreshHelp')}</p></div>${toggle('autoRefresh', s.autoRefresh)}</div>
     </section>
@@ -2182,7 +2265,7 @@ function toCSV() {
   const q = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
   const rows = S.cards.map(c => {
     const m = market(c), v = unitValue(c);
-    return [c.list || 'collection', c.game, c.name, c.set, c.number, c.rarity, c.lang, c.game === 'pokemon' ? finishName(c) : c.variant, c.condition, c.grade, c.qty || 1, c.purchase, v?.toFixed(2), ((v || 0) * (c.qty || 1)).toFixed(2), m.eur, m.usd, new Date(c.addedAt).toISOString().slice(0, 10), c.notes].map(q).join(';');
+    return [c.list || 'collection', c.game, c.name, c.set, c.number, c.rarity, c.lang, c.game === 'mtg' ? c.variant : finishName(c), c.condition, c.grade, c.qty || 1, c.purchase, v?.toFixed(2), ((v || 0) * (c.qty || 1)).toFixed(2), m.eur, m.usd, new Date(c.addedAt).toISOString().slice(0, 10), c.notes].map(q).join(';');
   });
   return '﻿' + [head.join(';'), ...rows].join('\n');
 }
@@ -2227,15 +2310,16 @@ async function refreshAll(silent = false) {
   let ok = 0, i = 0;
   for (const c of S.cards) {
     i++;
-    const key = `${c.game}|${c.apiId}|${c.lang}|${c.number}|${c.game === 'yugioh' ? c.rarity : ''}`;
+    const key = `${c.game}|${c.apiId}|${c.lang}|${c.number}|${c.game === 'yugioh' ? `${c.rarity}|${c.set}` : ''}`;
     try {
       if (!cache.has(key)) {
-        cache.set(key, providers[c.game].getDetails(c.apiId, c.lang, { setCode: c.number, rarity: c.rarity }));
+        cache.set(key, providers[c.game].getDetails(c.apiId, c.lang, { setCode: c.number, rarity: c.rarity, set: c.set }));
         await sleep(c.game === 'mtg' ? 110 : 40);
       }
       const d = await cache.get(key);
       if (d.official) { await switchToOfficial(c, d.official); pushHistory(c); ok++; continue; }
       applyPricing(c, d);
+      if (c.game === 'yugioh' && c.lang === 'fr' && d.name) c.name = d.name; // nom français dès qu'il est traduit
       if (!c.image && d.image) { c.image = d.image; c.thumb = d.thumb; }
       c.priceUpdated = Date.now();
       pushHistory(c);
@@ -2254,7 +2338,7 @@ async function refreshAll(silent = false) {
   // pas de re-dessin brutal si l'utilisateur est en train de parcourir la page : on met juste à jour la valeur
   if (!sheets.length && S.route !== 'scan') {
     if (window.scrollY < 80 && S.route !== 'set') rerender();
-    else if ($('#worth-num')) countUp($('#worth-num'), sum(S.cards.filter(inCollection), c => lineValue(c)));
+    else if ($('#worth-num')) countUp($('#worth-num'), sum(mineHere(), c => lineValue(c)));
   }
 }
 
@@ -2300,7 +2384,23 @@ async function init() {
     S.valueHistory = (await db.getMeta('valueHistory')) || [];
   } catch (e) { console.error(e); }
   if (!PLAYABLE.includes(S.settings.game)) S.settings.game = 'pokemon';
+  if (!S.settings.space) S.settings.space = S.cards.some(c => c.game === S.settings.game) ? S.settings.game : S.cards[0]?.game || 'pokemon';
+  if (PLAYABLE.includes(S.settings.space)) S.settings.game = S.settings.space;
   setRate(S.settings.rate);
+  // Cartes Yu-Gi-Oh! enregistrées avec un code anglais parce que leur série n'était pas encore traduite :
+  // remises en français une seule fois (la langue reste modifiable dans la fiche de chaque carte)
+  if (!S.settings.ygoLangFix) {
+    const cards = S.settings.cardLang === 'fr' ? S.cards.filter(c => c.game === 'yugioh' && ['en', 'fr', undefined, null, ''].includes(c.lang)) : [];
+    cards.forEach(c => setYgoLang(c, 'fr'));
+    await db.putMany(cards).then(() => { S.settings.ygoLangFix = 1; return saveSettings(); }).catch(() => {});
+    // les noms français arrivent ensuite, avec le catalogue
+    if (cards.length) loadCatalog('yugioh').then(async cat => {
+      const ok = cards.filter(c => S.cards.includes(c) && c.lang === 'fr');
+      ok.forEach(c => setYgoLang(c, 'fr', cat));
+      await db.putMany(ok);
+      if (!sheets.length && S.route !== 'scan' && window.scrollY < 80) rerender();
+    }).catch(() => {});
+  }
   // Correctif des prix (v2) : les valeurs ont changé, on refait la vérification des versions
   // (sauf pour les cartes que tu as confirmées toi-même)
   if ((S.settings.priceFix || 0) < 2) {
@@ -2342,6 +2442,13 @@ async function init() {
     if (document.hidden) scanner.stopCamera();
     else if ($('#video')) scanner.startCamera($('#video')).catch(() => {});
   });
+  $('#games').onclick = e => {
+    const g = e.target.closest('[data-g]')?.dataset.g;
+    if (!g) return;
+    const changed = g !== space();
+    setSpace(g);
+    if (S.route === 'set') { if (changed) location.hash = '#/sets'; } else if (S.route === 'settings') location.hash = '#/collection'; else go();
+  };
   $('#btn-search').onclick = () => openSearch({});
 }
 init();
