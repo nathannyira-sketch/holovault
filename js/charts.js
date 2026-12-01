@@ -1,7 +1,7 @@
 // Petits graphiques SVG sans dépendance
 let gid = 0;
 
-export function lineChart(points, { w = 340, h = 150, color = '#8b5cf6', fmt = v => v, labels } = {}) {
+export function lineChart(points, { w = 340, h = 150, color = '#d9b56c', fmt = v => v, labels } = {}) {
   if (!points || points.length < 2) return '';
   const vals = points.map(p => p.v);
   let min = Math.min(...vals), max = Math.max(...vals);
@@ -25,7 +25,7 @@ export function lineChart(points, { w = 340, h = 150, color = '#8b5cf6', fmt = v
   </svg>`;
 }
 
-export function sparkline(values, { w = 90, h = 28, color = '#8b5cf6' } = {}) {
+export function sparkline(values, { w = 90, h = 28, color = '#d9b56c' } = {}) {
   if (!values || values.length < 2) return '';
   let min = Math.min(...values), max = Math.max(...values);
   if (max - min < 1e-9) { min -= 1; max += 1; }

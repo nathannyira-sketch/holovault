@@ -10,9 +10,9 @@ const SCRY = 'https://api.scryfall.com';
 const YGO = 'https://db.ygoprodeck.com/api/v7';
 
 export const GAMES = {
-  pokemon: { label: 'Pokémon', short: 'PKM', color: '#ffcb05' },
-  mtg: { label: 'Magic', short: 'MTG', color: '#c084fc' },
-  yugioh: { label: 'Yu-Gi-Oh!', short: 'YGO', color: '#fb7185' },
+  pokemon: { label: 'Pokémon', short: 'PKM', color: '#e6c15c' },
+  mtg: { label: 'Magic', short: 'MTG', color: '#8fb4c9' },
+  yugioh: { label: 'Yu-Gi-Oh!', short: 'YGO', color: '#ef8372' },
 };
 
 // Jeux proposés (scanner, recherche, réglages). Magic n'est plus proposé, mais les cartes

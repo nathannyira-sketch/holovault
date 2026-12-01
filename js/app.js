@@ -87,6 +87,7 @@ function finishName(f) {
 // Reflet fidèle à la vraie carte : illustration (holo), tout sauf l'illustration (reverse) ou carte entière
 function finClass(c) {
   const type = finType(c), tier = rarityTier(c);
+  if (c.variantGroup === 'pattern') return 'foil fin-reverse fin-pattern';
   if (c.game !== 'pokemon') return type !== 'normal' || /rare|ultra|secret|mythic|foil|star/i.test(c.rarity || '') ? 'foil fin-full' : '';
   if (type === 'reverse') return 'foil fin-reverse';
   if (tier === 'epic' || tier === 'legend') return 'foil fin-full';
@@ -241,22 +242,30 @@ function thumbImg(src, alt = '') {
 
 // ---------------------------------------------------------------- navigation
 const routes = {
-  collection: () => renderList('collection'),
+  collection: renderCollection,
+  sets: renderSets,
+  set: renderSet,
   wishlist: () => renderList('wishlist'),
   stats: renderStats,
   settings: renderSettings,
   scan: renderScan,
 };
 function go() {
-  const r = location.hash.replace(/^#\/?/, '') || 'collection';
+  const [r, ...rest] = location.hash.replace(/^#\/?/, '').split('/');
   const name = routes[r] ? r : 'collection';
+  try { S.param = decodeURIComponent(rest.join('/')); } catch { S.param = ''; }
   if (S.route === 'scan' && name !== 'scan') scanner.stopCamera();
   S.route = name;
   document.body.dataset.route = name;
   view.onclick = null;
-  $$('.tabbar [data-route]').forEach(b => b.classList.toggle('active', b.dataset.route === name));
+  $$('.tabbar [data-route], .topbar [data-route]').forEach(b => b.classList.toggle('active', b.dataset.route === (name === 'set' ? 'sets' : name)));
   routes[name]();
-  if (name !== 'scan') window.scrollTo({ top: 0 });
+  if (name === 'scan') return;
+  // au retour d'une série, on retrouve sa place dans la page précédente
+  const y = S.back?.route === name ? S.back.y : 0;
+  if (name !== 'set') S.back = null;
+  window.scrollTo(0, y);
+  if (y) setTimeout(() => window.scrollTo(0, y), 0);
 }
 window.addEventListener('hashchange', go);
 
@@ -284,14 +293,6 @@ function lastUpdateText() {
   return `${t('updated')} ${rtf.format(-Math.round(mins / 1440), 'day')}`;
 }
 
-function deltaHTML() {
-  const h = S.valueHistory, k = S.settings.currency === 'EUR' ? 'eur' : 'usd';
-  if (h.length < 2) return '';
-  const a = h[h.length - 2][k], b = h[h.length - 1][k];
-  if (!a) return '';
-  return trendBadge((b - a) / a);
-}
-
 function tileHTML(c) {
   const v = unitValue(c);
   return `<button class="tile" data-uid="${c.uid}">
@@ -299,7 +300,7 @@ function tileHTML(c) {
       ${(c.qty || 1) > 1 ? `<span class="qty">×${c.qty}</span>` : ''}
       ${c.grade ? `<span class="grade">${esc(c.grade)}</span>` : ''}
       ${finBadge(c)}
-      <span class="game-tag" style="--g:${GAMES[c.game]?.color}">${GAMES[c.game]?.short}</span>
+
     </div>
     <div class="tile-meta">
       <div class="tile-name">${esc(c.name)}</div>
@@ -400,16 +401,13 @@ function bindInventory(root, items, list) {
 }
 
 function renderList(list) {
-  if (list === 'collection') return renderCollection();
   const items = S.cards.filter(c => (c.list || 'collection') === list);
   const total = sum(items, c => lineValue(c));
   const count = sum(items, c => c.qty || 1);
   view.innerHTML = `
-    <section class="hero wish">
-      <div class="hero-top"><div class="hero-label">${t('wishlistValue')}</div></div>
-      <div class="hero-value">${money(total)}</div>
-      <div class="hero-sub">${count} ${t(count > 1 ? 'cards' : 'card')} · ${new Set(items.map(c => c.setId || c.set)).size} ${t('sets')}</div>
-    </section>
+    <h1 class="page-title">${t('tab_wishlist')}</h1>
+    ${items.length ? `<section class="worth"><div><span>${t('wishlistValue')}</span><strong>${money(total)}</strong></div>
+      <div class="worth-d"><span>${count} ${t(count > 1 ? 'cards' : 'card')}</span></div></section>` : ''}
     ${inventoryHTML(items, false)}`;
   bindInventory(view, items, list);
 }
@@ -438,7 +436,7 @@ function groupSets(items) {
     g.count = sum(g.cards, c => c.qty || 1);
     const nums = new Set(g.cards.map(c => normNum(c.number)));
     g.unique = nums.size;
-    g.mainOwned = promo ? Math.min(g.unique, g.total || g.unique) : g.total ? [...nums].filter(n => /^\d+$/.test(n) && +n >= 1 && +n <= g.total).length : g.unique;
+    g.mainOwned = promo || g.game === 'yugioh' ? Math.min(g.unique, g.total || g.unique) : g.total ? [...nums].filter(n => /^\d+$/.test(n) && +n >= 1 && +n <= g.total).length : g.unique;
     g.extra = g.unique - g.mainOwned; // cartes « secrètes » au-delà du total officiel
     g.pct = g.total ? Math.min(1, g.mainOwned / g.total) : null;
     g.last = Math.max(...g.cards.map(c => c.addedAt || 0));
@@ -474,16 +472,6 @@ const RARITY_TIERS = [
 ];
 const rarityTier = c => (RARITY_TIERS.find(([, re]) => re.test(c.rarity || '')) || [''])[0];
 
-function ringSVG(pct, size = 64, stroke = 7) {
-  const r = (size - stroke) / 2, c = 2 * Math.PI * r;
-  const id = `rg${Math.random().toString(36).slice(2, 7)}`;
-  return `<svg class="ring" viewBox="0 0 ${size} ${size}" width="${size}" height="${size}">
-    <defs><linearGradient id="${id}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff7ac6"/><stop offset=".5" stop-color="#60a5fa"/><stop offset="1" stop-color="#34d399"/></linearGradient></defs>
-    <circle cx="${size / 2}" cy="${size / 2}" r="${r}" fill="none" stroke="rgba(255,255,255,.1)" stroke-width="${stroke}"/>
-    <circle cx="${size / 2}" cy="${size / 2}" r="${r}" fill="none" stroke="url(#${id})" stroke-width="${stroke}" stroke-linecap="round"
-      stroke-dasharray="${c * (pct || 0)} ${c}" transform="rotate(-90 ${size / 2} ${size / 2})" class="ring-arc"/>
-  </svg>`;
-}
 
 function countUp(el, to) {
   const from = S.heroShown ?? 0;
@@ -498,157 +486,265 @@ function countUp(el, to) {
   requestAnimationFrame(step);
 }
 
-// ---------- onglet Collection
-function renderCollection() {
-  const items = S.cards.filter(inCollection);
-  if (!items.length) {
-    view.innerHTML = `<section class="hero"><div class="hero-label">${t('collectionValue')}</div><div class="hero-value">${money(0)}</div></section>${emptyHTML('collection')}`;
-    $('#empty-search')?.addEventListener('click', () => openSearch({}));
-    return;
-  }
-  const groups = groupSets(items);
-  const total = sum(items, c => lineValue(c));
-  const count = sum(items, c => c.qty || 1);
-  const complete = groups.filter(g => g.pct === 1).length;
-  const best = [...items].sort((a, b) => (unitValue(b) || 0) - (unitValue(a) || 0))[0];
+// ---------- piles : la tranche montre l'épaisseur (une ligne claire puis une ligne sombre par carte)
+function stackShadow(lines) {
+  const k = Math.max(0, Math.min(12, Math.round(lines))), out = [];
+  for (let i = 1; i <= k; i++) out.push(`${(i * 0.3).toFixed(1)}px ${(i * 1.1).toFixed(1)}px 0 ${i % 2 ? '#d8d3c8' : '#56524a'}`);
+  out.push(`0 ${k + 8}px 16px rgba(0,0,0,.5)`);
+  return out.join(',');
+}
+const copiesShadow = n => stackShadow(n > 0 ? 1 + (n - 1) * 3 : 0); // exemplaires d'une même carte
+const cardSrc = c => c.thumb || c.image || c.photo || '';
+const bigSrc = (image, thumb) => image || String(thumb || '').replace('/low.webp', '/high.webp');
+
+function pileHTML(g, messy = true) {
+  const [a, b, c] = g.top;
+  const under = (x, deg) => (messy && x ? `<span class="pile-under" style="--a:${deg}deg"><span class="pile-img">${thumbImg(cardSrc(x))}</span></span>` : '');
+  return `<span class="pile" style="--stack:${stackShadow(1.3 * Math.sqrt(Math.max(0, g.count - 1)))}">${under(b, -7)}${under(c, 6)}<span class="pile-img top">${thumbImg(cardSrc(a), a.name)}</span></span>
+    <span class="pile-name">${esc(g.name)}</span>
+    <span class="progress"><i style="width:${(g.pct ?? 0) * 100}%"></i></span>
+    <span class="pile-meta">${g.pct === 1 ? `${icon('check')}${t('completeBadge')}` : g.total ? `${g.mainOwned} ${t('of')} ${g.total}` : `${g.unique} ${t('cards')}`}</span>`;
+}
+
+// ---------- éventail : glisser pour parcourir, toucher la carte du centre pour l'ouvrir
+// items : [{ thumb, hi, name, missing }]. Seules les quelques cartes visibles existent dans la page.
+function makeFan(el, items, { start = 0, onFocus, onTap }) {
+  el.innerHTML = '';
+  const last = items.length - 1;
+  let f = Math.max(0, Math.min(last, start)), target = f, raf = 0, drag = null, focused = -1;
+  const els = new Map();
+  const draw = () => {
+    const lo = Math.max(0, Math.floor(f - 3)), hi = Math.min(last, Math.ceil(f + 3));
+    for (const [i, x] of els) if (i < lo || i > hi) { x.remove(); els.delete(i); }
+    for (let i = lo; i <= hi; i++) {
+      let x = els.get(i);
+      if (!x) {
+        x = document.createElement('div');
+        x.className = `fan-c ${items[i].missing ? 'missing' : ''}`;
+        x.dataset.k = i;
+        x.innerHTML = `<div class="ph"></div>${items[i].thumb ? `<img src="${esc(items[i].thumb)}" alt="" decoding="async" draggable="false" onerror="this.remove()">` : ''}<span class="fan-dim"></span>`;
+        el.append(x); els.set(i, x);
+      }
+      const d = i - f, a = Math.abs(d), near = Math.min(1, a);
+      x.style.transform = `rotate(${(d * 5 + Math.sign(d) * near * 3.4).toFixed(2)}deg) translateY(${(near * 18).toFixed(1)}px) scale(${(1 - near * 0.1).toFixed(3)})`;
+      x.style.zIndex = 20 - Math.round(a * 3);
+      x.lastElementChild.style.opacity = Math.min(0.62, a * 0.24).toFixed(2);
+    }
+  };
+  const step = () => {
+    f += (target - f) * 0.22;
+    if (Math.abs(target - f) < 0.004 || !el.isConnected) { f = target; raf = 0; } else raf = requestAnimationFrame(step);
+    draw();
+  };
+  const run = () => { if (!raf) raf = requestAnimationFrame(step); };
+  const settle = () => {
+    target = Math.max(0, Math.min(last, Math.round(target)));
+    run();
+    if (target === focused) return;
+    focused = target;
+    const it = items[target], k = target;
+    el.setAttribute('aria-label', it.name);
+    onFocus?.(it, target);
+    // image nette seulement pour la carte au centre
+    if (it.hi && it.hi !== it.thumb) {
+      setTimeout(() => {
+        if (focused !== k || !el.isConnected) return;
+        const im = new Image();
+        im.onload = () => { const now = els.get(k)?.querySelector('img'); if (now) now.src = it.hi; };
+        im.src = it.hi;
+      }, 200);
+    }
+  };
+  el.tabIndex = 0;
+  el.setAttribute('role', 'button');
+  el.onpointerdown = e => { drag = { x: e.clientX, from: target, moved: false, lx: e.clientX, lt: e.timeStamp, v: 0 }; };
+  el.onpointermove = e => {
+    if (!drag) return;
+    const dx = e.clientX - drag.x;
+    if (!drag.moved && Math.abs(dx) > 6) { drag.moved = true; try { el.setPointerCapture(e.pointerId); } catch { /* pointeur déjà relâché */ } }
+    if (!drag.moved) return;
+    const dt = e.timeStamp - drag.lt;
+    if (dt > 0) drag.v = 0.6 * drag.v + 0.4 * (e.clientX - drag.lx) / dt;
+    drag.lx = e.clientX; drag.lt = e.timeStamp;
+    target = Math.max(-0.35, Math.min(last + 0.35, drag.from - dx / 78));
+    run();
+  };
+  el.onpointerup = e => {
+    if (!drag) return;
+    const g = drag; drag = null;
+    if (g.moved) {
+      if (e.timeStamp - g.lt < 80) target -= Math.max(-3, Math.min(3, g.v * 1.6)); // élan
+    } else {
+      const k = e.target.closest('.fan-c')?.dataset.k;
+      if (k != null) { if (+k === focused) { onTap?.(items[focused]); return; } target = +k; }
+    }
+    settle();
+  };
+  el.onpointercancel = () => { if (drag) { drag = null; settle(); } };
+  el.onkeydown = e => {
+    if (e.key === 'ArrowRight') target++; else if (e.key === 'ArrowLeft') target--;
+    else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); return onTap?.(items[focused]); } else return;
+    e.preventDefault(); settle();
+  };
+  draw(); settle();
+  return { go: k => { target = k; settle(); } };
+}
+const fanItem = c => ({ c, uid: c.uid, thumb: cardSrc(c), hi: bigSrc(c.image, c.thumb || c.photo), name: c.name });
+function captionHTML(c, qty = c.qty || 1) {
+  return `<div><b>${esc(c.name)}</b><span>${[c.set, c.number && `n° ${c.number}`, c.game === 'pokemon' && finishName(c)].filter(Boolean).map(esc).join(', ')}${qty > 1 ? `, ×${qty}` : ''}</span></div>
+    <div class="cap-price"><strong>${money(unitValue(c))}</strong>${trendBadge(trendOf(c))}</div>`;
+}
+
+// ---------- valeur totale et évolution sur 30 jours
+function worthHTML(label, value, extra = '') {
+  return `<section class="worth"><div><span>${label}</span><strong ${extra ? 'id="worth-num"' : ''}>${money(value)}</strong></div>${extra}</section>`;
+}
+function monthDelta(total) {
   const k = S.settings.currency === 'EUR' ? 'eur' : 'usd';
-  const hist = S.valueHistory.map(p => p[k]).filter(v => v != null).slice(-30);
-  if (S.colTab && S.colTab !== 'overview' && S.colTab !== 'all' && !groups.some(g => g.key === S.colTab)) S.colTab = 'overview';
-  S.colTab = S.colTab || 'overview';
-  const sortedTabs = [...groups].sort((a, b) => b.last - a.last);
+  const h = S.valueHistory.filter(p => p[k] != null);
+  if (h.length < 2) return '<div></div>';
+  const limit = Date.now() - 30 * 864e5, old = h.find(p => p.t >= limit) || h[0];
+  if (sameDay(old.t, Date.now())) return '<div></div>';
+  const d = total - old[k], days = Math.round((Date.now() - old.t) / 864e5);
+  return `<div class="worth-d ${d < 0 ? 'down' : 'up'}"><b>${d > 0 ? '+' : ''}${money(d)}</b><span>${t('inDays').replace('{n}', Math.max(1, days))}</span></div>`;
+}
 
-  view.innerHTML = `
-    <section class="hero hero-col">
-      <div class="hero-shine"></div>
-      <div class="hero-top">
-        <div class="hero-label">${t('collectionValue')}</div>
-        <button class="ghost-btn" id="refresh">${icon('refresh')}<span>${t('refresh')}</span></button>
-      </div>
-      <div class="hero-value"><span id="hero-num">${money(S.heroShown ?? 0)}</span> ${deltaHTML()}</div>
-      ${hist.length >= 2 ? `<div class="hero-spark">${sparkline(hist, { w: 300, h: 34, color: '#fff' })}</div>` : ''}
-      <div class="hero-stats">
-        <div><b>${count}</b><span>${t(count > 1 ? 'cards' : 'card')}</span></div>
-        <div><b>${groups.length}</b><span>${t('sets')}</span></div>
-        <div><b>${complete}</b><span>${t('completeShort')}</span></div>
-        <div class="gem"><b>${new Intl.NumberFormat(locale(), { style: 'currency', currency: S.settings.currency, notation: 'compact', maximumFractionDigits: 1 }).format(unitValue(best) || 0)}</b><span>${t('topCard')}</span></div>
-      </div>
-      <div class="hero-sub muted">${lastUpdateText()}</div>
-    </section>
-    <nav class="col-tabs" id="col-tabs">
-      <button class="col-tab ${S.colTab === 'overview' ? 'on' : ''}" data-tab="overview">${icon('sparkles')}${t('overview')}</button>
-      <button class="col-tab ${S.colTab === 'all' ? 'on' : ''}" data-tab="all">${icon('grid')}${t('allCards')}<em>${count}</em></button>
-      ${sortedTabs.map(g => `<button class="col-tab set ${S.colTab === g.key ? 'on' : ''} ${g.pct === 1 ? 'done' : ''}" data-tab="${esc(g.key)}" style="--g:${GAMES[g.game].color}">
-        ${g.logo ? `<img src="${esc(g.logo)}" alt="" onerror="this.remove()">` : '<i class="dot"></i>'}<span>${esc(g.name)}</span>
-        ${g.pct != null ? `<em>${Math.round(g.pct * 100)}%</em>` : `<em>${g.unique}</em>`}</button>`).join('')}
-    </nav>
-    <div id="col-content"></div>`;
+const sortSets = (groups, by = S.settings.setSort || 'recent') => [...groups].sort({
+  recent: (a, b) => b.last - a.last,
+  value: (a, b) => b.value - a.value,
+  progress: (a, b) => (b.pct ?? -1) - (a.pct ?? -1),
+  name: (a, b) => a.name.localeCompare(b.name),
+}[by]);
 
-  countUp($('#hero-num'), total);
-  $('#refresh').onclick = () => refreshAll();
-  const tabs = $('#col-tabs');
-  tabs.onclick = e => {
-    const b = e.target.closest('[data-tab]');
-    if (!b) return;
-    S.colTab = b.dataset.tab;
-    $$('.col-tab', tabs).forEach(x => x.classList.toggle('on', x === b));
-    b.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
-    drawTab();
-  };
-  const drawTab = () => {
-    const box = $('#col-content');
-    box.className = 'tab-anim';
-    void box.offsetWidth; box.classList.add('in');
-    if (S.colTab === 'overview') renderOverview(box, groups, items);
-    else if (S.colTab === 'all') { box.innerHTML = inventoryHTML(items, true); bindInventory(box, items, 'collection'); }
-    else renderBinder(box, groups.find(g => g.key === S.colTab));
-  };
-  drawTab();
-  requestAnimationFrame(() => $('.col-tab.on', tabs)?.scrollIntoView({ inline: 'center', block: 'nearest' }));
+// Ouvre la page d'une série en retenant où l'on était
+function openSet(key) {
+  S.back = { route: S.route, y: window.scrollY };
+  location.hash = `#/set/${encodeURIComponent(key)}`;
+}
+
+// Tâches de fond communes à l'accueil et aux séries
+function afterCollection(groups, onSets) {
   // Précharge en douceur la liste de chaque série possédée : les classeurs s'ouvriront sans attente
   const idle = window.requestIdleCallback || (fn => setTimeout(fn, 800));
-  idle(() => sortedTabs.slice(0, 12).forEach(g => setCards(g.game, g.lang || S.settings.cardLang, { setId: g.setId, set: g.set }).catch(() => {})));
+  idle(() => sortSets(groups, 'recent').slice(0, 12).forEach(g => setCards(g.game, g.lang || S.settings.cardLang, { setId: g.setId, set: g.set }).catch(() => {})));
   // Vérification des versions de toutes les cartes : une première fois automatiquement, puis chaque semaine
   if (!S.auditing && navigator.onLine && (!S.settings.auditAt || Date.now() - S.settings.auditAt > 7 * 864e5)) {
     setTimeout(() => auditVersions({ silent: !!S.settings.auditAt }), 1200);
   }
-  // ne redessine que si l'on est en haut de l'aperçu (jamais pendant que l'on fait défiler un classeur)
-  enrichSets(groups, () => { if (S.route === 'collection' && !sheets.length && S.colTab === 'overview' && window.scrollY < 80) renderCollection(); });
+  enrichSets(groups, onSets);
 }
 
-function renderOverview(box, groups, items) {
-  const latest = [...items].sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0)).slice(0, 12);
-  const sort = S.settings.setSort || 'recent';
-  const sorted = [...groups].sort({
-    recent: (a, b) => b.last - a.last,
-    value: (a, b) => b.value - a.value,
-    progress: (a, b) => (b.pct ?? -1) - (a.pct ?? -1),
-    name: (a, b) => a.name.localeCompare(b.name),
-  }[sort]);
+function emptyCollection(title) {
+  view.innerHTML = `${title ? `<h1 class="page-title">${title}</h1>` : worthHTML(t('collectionValue'), 0)}${emptyHTML('collection')}`;
+  $('#empty-search')?.addEventListener('click', () => openSearch({}));
+}
+
+// ---------- ACCUEIL : l'éventail de tes cartes, puis tes séries en piles
+function renderCollection() {
+  const items = S.cards.filter(inCollection);
+  if (!items.length) return emptyCollection();
+  const groups = groupSets(items);
+  const total = sum(items, c => lineValue(c)), count = sum(items, c => c.qty || 1);
   const flags = flaggedCards();
-  box.innerHTML = `
-    ${flags.length ? `<button class="audit-banner" id="audit-open">${icon('info')}<span><b>${flags.length} ${t('auditBanner')}</b><em>${t('auditBannerHelp')}</em></span><i>›</i></button>`
-      : S.auditing ? `<div class="audit-banner soft">${icon('refresh', 'spin')}<span><b>${t('auditRunning')}…</b></span></div>` : ''}
-    <section class="ov-sec">
-      <div class="sec-head"><h3>${t('latestAdds')}</h3></div>
-      <div class="carousel">${latest.map((c, i) => `
-        <button class="car-card tier-${rarityTier(c)}" data-uid="${c.uid}" style="--i:${i}">
-          <div class="car-img ${finClass(c)}">${thumbImg(c.thumb || c.image || c.photo, c.name)}</div>
-          <span class="car-name">${esc(c.name)}</span><span class="car-price">${money(unitValue(c))}</span>
-        </button>`).join('')}</div>
-    </section>
-    <section class="ov-sec">
-      <div class="sec-head"><h3>${t('mySets')}</h3>
-        <label class="chip select">${t('sortBy')}<select id="set-sort">${['recent', 'value', 'progress', 'name'].map(s => `<option value="${s}" ${sort === s ? 'selected' : ''}>${t('setSort_' + s)}</option>`).join('')}</select></label>
-      </div>
-      <div class="set-grid">${sorted.map((g, i) => `
-        <button class="set-tile ${g.pct === 1 ? 'done' : ''}" data-tab="${esc(g.key)}" style="--g:${GAMES[g.game].color};--i:${i}">
-          <div class="set-fan">${g.top.map((c, j) => `<div class="fan-card f${j} ${finClass(c)}">${thumbImg(c.thumb || c.image || c.photo, '')}</div>`).join('')}</div>
-          <div class="set-body">
-            <div class="set-head">
-              ${g.logo ? `<img class="set-logo" src="${esc(g.logo)}" alt="" onerror="this.remove()">` : ''}
-              <span class="game-tag inline" style="--g:${GAMES[g.game].color}">${GAMES[g.game].short}</span>
-            </div>
-            <div class="set-title">${esc(g.name)}</div>
-            <div class="set-meta"><b>${money(g.value)}</b> · ${g.total ? `${g.mainOwned}/${g.total}${g.extra > 0 ? ` +${g.extra}` : ''}` : `${g.unique} ${t('cards')}`}</div>
-            ${g.pct != null ? `<div class="progress"><div style="width:${g.pct * 100}%"></div></div>` : ''}
-          </div>
-          ${g.pct === 1 ? `<span class="done-badge">${icon('check')}${t('completeBadge')}</span>` : ''}
-        </button>`).join('')}</div>
-    </section>`;
-  box.onclick = e => {
-    const c = e.target.closest('[data-uid]');
-    if (c) return openCard(c.dataset.uid);
-    const s = e.target.closest('[data-tab]');
-    if (s) $(`#col-tabs [data-tab="${CSS.escape(s.dataset.tab)}"]`)?.click();
+  const byValue = (a, b) => (unitValue(b) || 0) - (unitValue(a) || 0);
+  const LISTS = {
+    top: () => [...items].sort(byValue),
+    recent: () => [...items].sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0)),
+    dupes: () => items.filter(c => (c.qty || 1) > 1).sort(byValue),
   };
-  $('#audit-open', box)?.addEventListener('click', e => { e.stopPropagation(); openReview(); });
-  $('#set-sort', box).onchange = e => { S.settings.setSort = e.target.value; saveSettings(); renderOverview(box, groups, items); };
+  S.fanList = S.fanList || 'top';
+  view.innerHTML = `
+    ${worthHTML(t('myCollection'), S.heroShown ?? 0, monthDelta(total))}
+    ${flags.length ? `<button class="audit-banner" id="audit-open">${icon('info')}<span><b>${flags.length} ${t('auditBanner')}</b><em>${t('auditBannerHelp')}</em></span></button>`
+      : S.auditing ? `<div class="audit-banner soft">${icon('refresh', 'spin')}<span><b>${t('auditRunning')}…</b></span></div>` : ''}
+    <div class="pick" id="fan-pick">${Object.keys(LISTS).map(k => `<button data-l="${k}" class="${S.fanList === k ? 'on' : ''}">${t('fan_' + k)}</button>`).join('')}</div>
+    <div id="fan-box"></div>
+    <div class="sec-head"><h2>${t('mySets')}</h2><a class="link-btn" href="#/sets">${t('seeAll')}</a></div>
+    <div class="shelf" id="shelf"></div>
+    <div class="foot-row"><span>${count} ${t(count > 1 ? 'cards' : 'card')}. ${lastUpdateText()}</span><button class="link-btn" id="refresh">${t('refresh')}</button></div>`;
+
+  countUp($('#worth-num'), total);
+  $('#refresh').onclick = () => refreshAll();
+  $('#audit-open')?.addEventListener('click', () => openReview());
+  const drawFan = () => {
+    const box = $('#fan-box'), ranked = LISTS[S.fanList]().slice(0, 24);
+    if (!ranked.length) { box.innerHTML = `<div class="fan-empty"><p>${t('noDupes')}</p></div>`; return; }
+    // la première du classement est au centre, les suivantes de part et d'autre
+    const list = [];
+    ranked.forEach((c, i) => (i % 2 ? list.unshift(c) : list.push(c)));
+    box.innerHTML = '<div class="fan"></div><div class="cap"></div>';
+    const keep = S.fanUid ? list.findIndex(c => c.uid === S.fanUid) : -1;
+    makeFan($('.fan', box), list.map(fanItem), {
+      start: keep >= 0 ? keep : list.indexOf(ranked[0]),
+      onFocus: it => { S.fanUid = it.uid; $('.cap', box).innerHTML = captionHTML(it.c); },
+      onTap: it => openCard(it.uid),
+    });
+  };
+  $('#fan-pick').onclick = e => {
+    const b = e.target.closest('[data-l]');
+    if (!b) return;
+    S.fanList = b.dataset.l; S.fanUid = null;
+    $$('#fan-pick button').forEach(x => x.classList.toggle('on', x === b));
+    drawFan();
+  };
+  const drawShelf = gs => { const s = $('#shelf'); if (s) s.innerHTML = sortSets(gs, 'recent').slice(0, 12).map(g => `<button data-set="${esc(g.key)}">${pileHTML(g, false)}</button>`).join(''); };
+  $('#shelf').onclick = e => { const b = e.target.closest('[data-set]'); if (b) openSet(b.dataset.set); };
+  drawFan(); drawShelf(groups);
+  afterCollection(groups, () => { if (S.route === 'collection') drawShelf(groupSets(S.cards.filter(inCollection))); });
+}
+
+// ---------- SÉRIES : un mur de piles, ou toutes les cartes
+function renderSets() {
+  const items = S.cards.filter(inCollection);
+  if (!items.length) return emptyCollection(t('tab_sets'));
+  const tab = S.setsTab || 'sets';
+  view.innerHTML = `
+    <div class="title-row"><h1 class="page-title">${t('mySets')}</h1>
+      ${tab === 'sets' ? `<label class="chip select">${t('sortBy')}<select id="set-sort">${['recent', 'value', 'progress', 'name'].map(s => `<option value="${s}" ${(S.settings.setSort || 'recent') === s ? 'selected' : ''}>${t('setSort_' + s)}</option>`).join('')}</select></label>` : ''}</div>
+    <div class="pick" id="sets-pick">${[['sets', t('bySet')], ['all', t('allCards')]].map(([k, l]) => `<button data-l="${k}" class="${tab === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+    <div id="sets-box"></div>`;
+  const box = $('#sets-box');
+  $('#sets-pick').onclick = e => { const b = e.target.closest('[data-l]'); if (b && b.dataset.l !== tab) { S.setsTab = b.dataset.l; renderSets(); } };
+  if (tab === 'all') { box.innerHTML = inventoryHTML(items, true); bindInventory(box, items, 'collection'); return; }
+  const groups = groupSets(items);
+  const drawWall = gs => { box.innerHTML = `<div class="wall">${sortSets(gs).map(g => `<button data-set="${esc(g.key)}">${pileHTML(g)}</button>`).join('')}</div>`; };
+  box.onclick = e => { const b = e.target.closest('[data-set]'); if (b) openSet(b.dataset.set); };
+  $('#set-sort').onchange = e => { S.settings.setSort = e.target.value; saveSettings(); drawWall(groupSets(S.cards.filter(inCollection))); };
+  drawWall(groups);
+  afterCollection(groups, () => { if (S.route === 'sets' && box.isConnected) drawWall(groupSets(S.cards.filter(inCollection))); });
+}
+
+// ---------- PAGE D'UNE SÉRIE
+function renderSet() {
+  const g = groupSets(S.cards.filter(inCollection)).find(x => x.key === S.param);
+  if (!g) { location.replace('#/sets'); return; } // dernière carte supprimée ou lien ancien
+  renderBinder(view, g);
 }
 
 // ---------- classeur d'une série : possédées, manquantes ou classeur complet
 function renderBinder(box, g) {
-  const mode = S.binderMode || 'all';
+  const mode = S.binderMode || (S.binderMode = 'owned');
   const owned = new Map();
   g.cards.forEach(c => { const n = normNum(c.number); owned.set(n, [...(owned.get(n) || []), c]); });
   const missingCount = g.total ? Math.max(0, g.total - g.mainOwned) : null;
   box.innerHTML = `
-    <section class="set-hero" style="--g:${GAMES[g.game].color}">
-      <div class="set-hero-ring">${ringSVG(g.pct ?? 0, 92, 9)}<div class="ring-txt"><b>${g.pct != null ? Math.round(g.pct * 100) + '%' : g.unique}</b><span>${g.pct != null ? `${g.mainOwned}/${g.total}` : t('cards')}</span></div></div>
-      <div class="set-hero-info">
-        ${g.logo ? `<img class="set-hero-logo" src="${esc(g.logo)}" alt="" onerror="this.remove()">` : ''}
-        <h2>${esc(g.name)}</h2>
-        <div class="set-hero-stats">
-          <span><b>${money(g.value)}</b>${t('value')}</span>
-          <span><b>${g.count}</b>${t('cards')}</span>
-          ${missingCount != null ? `<span><b>${missingCount}</b>${t('missing')}</span>` : ''}
-          ${g.extra > 0 ? `<span><b>+${g.extra}</b>${t('secret')}</span>` : ''}
-        </div>
-      </div>
-      ${g.pct === 1 ? `<div class="set-complete">${icon('sparkles')}${t('setComplete')}</div>` : ''}
-    </section>
-    <div class="seg" id="binder-mode">
-      ${['owned', 'missing', 'all'].map(m => `<button data-m="${m}" class="${mode === m ? 'on' : ''}">${t('binder_' + m)}</button>`).join('')}
+    <header class="set-top">
+      <button class="icon-btn" id="set-back" aria-label="${t('back')}">${icon('back')}</button>
+      <h1>${esc(g.name)}</h1>
+      ${g.logo ? `<img src="${esc(g.logo)}" alt="" onerror="this.remove()">` : ''}
+    </header>
+    <div class="set-sum">
+      <div><b>${g.total ? `${g.mainOwned} ${t('of')} ${g.total}${g.extra > 0 ? `, +${g.extra} ${t('secret')}` : ''}` : `${g.unique} ${t('cards')}`}</b><strong>${money(g.value)}</strong></div>
+      ${g.pct != null ? `<span class="progress"><i style="width:${g.pct * 100}%"></i></span>` : ''}
+      ${g.pct === 1 ? `<span class="set-done">${icon('check')}${t('setComplete')}</span>` : missingCount ? `<span>${missingCount} ${t('missing')}</span>` : ''}
     </div>
+    <div class="set-bar">
+      <div class="pick" id="binder-mode">
+        ${['owned', 'missing', 'all'].map(m => `<button data-m="${m}" class="${mode === m ? 'on' : ''}">${t('binder_' + m)}</button>`).join('')}
+      </div>
+      <div class="view-swap" id="view-swap"><button data-v="fan" aria-label="${t('viewFan')}">${icon('fan')}</button><button data-v="grid" aria-label="${t('viewGrid')}">${icon('grid')}</button></div>
+    </div>
+    <div id="set-fan"></div>
     ${g.game === 'pokemon' ? `<label class="master-row"><span><b>${t('masterSet')}</b><em id="master-count">${t('masterSetHelp')}</em></span>
       <span class="switch"><input type="checkbox" id="master" ${S.settings.masterSet ? 'checked' : ''}><span></span></span></label>` : ''}
     <div id="binder" class="binder"></div>`;
@@ -665,8 +761,8 @@ function renderBinder(box, g) {
     const kinds = [...new Map(cards.map(x => [keyOf(x), x])).values()];
     const tag = g.game !== 'pokemon' ? '' : master() ? slotBadge(c)
       : `<span class="fin-dots">${kinds.map(x => `<i class="fin-swatch fin-${finType(x)} ${x.variantLabel ? 'pattern' : ''}" title="${esc(finishName(x))}"></i>`).join('')}</span>`;
-    return `<button class="slot owned tier-${rarityTier(c)}" data-uid="${c.uid}">
-      <div class="slot-img ${finClass(c)}">${img(c.thumb || c.image || fallbackThumb || c.photo, c.name)}${qty > 1 ? `<span class="qty">×${qty}</span>` : ''}${tag}</div>
+    return `<button class="slot owned tier-${rarityTier(c)}" data-uid="${c.uid}" data-q="${qty}">
+      <div class="slot-img ${finClass(c)}" ${qty > 1 ? `style="--stack:${copiesShadow(qty)}"` : ''}>${img(c.thumb || c.image || fallbackThumb || c.photo, c.name)}${qty > 1 ? `<span class="qty">×${qty}</span>` : ''}${tag}</div>
       <span class="slot-num">#${esc(c.number || '?')}</span><span class="slot-price">${money(unitValue(c))}</span>
     </button>`;
   };
@@ -685,7 +781,48 @@ function renderBinder(box, g) {
     const empty = $('.binder-empty', out);
     if (empty) empty.hidden = !(m === 'missing' && all && !$('.slot.missing', out));
     if (!all && m !== 'owned') out.classList.add('waiting'); else out.classList.remove('waiting');
+    drawFan();
   };
+
+  // Même contenu en éventail (la grille reste prête mais masquée : ses images ne se chargent pas)
+  const uids = new Map(g.cards.map(c => [c.uid, c]));
+  const drawFan = () => {
+    const fanView = S.settings.setView !== 'grid', wrap = $('#set-fan', box);
+    $$('#view-swap button', box).forEach(b => b.classList.toggle('on', (b.dataset.v === 'fan') === fanView));
+    wrap.hidden = !fanView; out.hidden = fanView;
+    if (!fanView) { wrap.innerHTML = ''; return; }
+    const m = S.binderMode;
+    if (!all && m !== 'owned') {
+      wrap.innerHTML = failed ? `<div class="fan-empty"><p>${t('binderError')}</p></div>` : `<div class="fan-empty"><div class="spinner"></div></div>`;
+      return;
+    }
+    const items = $$(m === 'all' ? '.slot' : `.slot.${m}`, out).map(el => {
+      const src = $('img', el)?.getAttribute('src') || '';
+      if (el.dataset.uid) return { ...fanItem(uids.get(el.dataset.uid)), thumb: src, qty: +el.dataset.q || 1 };
+      const r = all[+el.dataset.miss];
+      return { r, fin: el.dataset.fin, finName: $('.fin-badge', el)?.textContent, thumb: src, hi: bigSrc(null, r.thumb), name: r.name, missing: true };
+    });
+    if (!items.length) { wrap.innerHTML = `<div class="fan-empty"><p>${t('nothingMissing')}</p></div>`; return; }
+    wrap.innerHTML = `<div class="fan"></div><div class="cap"></div>${items.length > 4 ? `<input class="fan-range" type="range" min="0" max="${items.length - 1}" aria-label="${t('browseSet')}">` : ''}`;
+    const range = $('.fan-range', wrap), place = `${g.key}|${m}|${master()}`;
+    let start = S.setAt?.place === place ? S.setAt.k : Math.min(2, items.length >> 1);
+    if (S.setAt?.place !== place && m === 'owned') start = items.reduce((b, x, i) => ((unitValue(x.c) || 0) > (unitValue(items[b].c) || 0) ? i : b), 0);
+    const tap = it => (it.uid ? openCard(it.uid) : openAdd(it.r, { finish: it.fin }));
+    const fan = makeFan($('.fan', wrap), items, {
+      start, onTap: tap,
+      onFocus: (it, k) => {
+        S.setAt = { place, k };
+        if (range) range.value = k;
+        const cap = $('.cap', wrap);
+        cap.innerHTML = it.c ? captionHTML(it.c, it.qty)
+          : `<div><b>${esc(it.name)}</b><span>${[`n° ${it.r.number}`, it.finName, it.r.rarity].filter(Boolean).map(esc).join(', ')}</span></div><button class="btn primary">${t('addShort')}</button>`;
+        const b = $('.btn', cap);
+        if (b) b.onclick = () => tap(it);
+      },
+    });
+    if (range) range.oninput = () => fan.go(+range.value);
+  };
+  let failed = false;
 
   const missingSlot = (r, i, f) => `<button class="slot missing" data-miss="${i}" ${f ? `data-fin="${esc(f.key)}"` : ''}>
         <div class="slot-img">${img(r.thumb, r.name)}${f ? slotBadge(f) : ''}<span class="slot-add">+</span></div>
@@ -695,7 +832,7 @@ function renderBinder(box, g) {
   const draw = async () => {
   const run = ++build, count = $('#master-count', box);
   if (count) count.textContent = t('masterSetHelp');
-  all = null;
+  all = null; failed = false;
   // 1) tout de suite : les cartes possédées
   out.innerHTML = ownedSorted().map(cs => ownedSlot(cs)).join('')
     + `<div class="binder-wait"><div class="spinner"></div><p class="muted">${t('binderLoading')}</p></div>`;
@@ -734,6 +871,7 @@ function renderBinder(box, g) {
     setMode(S.binderMode);
   } catch {
     if (!out.isConnected || run !== build) return;
+    failed = true; drawFan();
     $('.binder-wait', out)?.replaceWith(Object.assign(document.createElement('p'), { className: 'muted center binder-wait', textContent: t('binderError') }));
   }
   };
@@ -747,6 +885,13 @@ function renderBinder(box, g) {
     if (miss && all) openAdd(all[+miss.dataset.miss], { finish: miss.dataset.fin });
   };
   $$('#binder-mode button', box).forEach(b => b.onclick = () => setMode(b.dataset.m));
+  $('#view-swap', box).onclick = e => {
+    const b = e.target.closest('[data-v]');
+    if (!b) return;
+    S.settings.setView = b.dataset.v; saveSettings();
+    drawFan();
+  };
+  $('#set-back', box).onclick = () => { if (S.back) history.back(); else location.hash = '#/sets'; };
 }
 
 // Versions existantes de chaque carte d'une série, gardées 7 jours sur l'appareil
@@ -781,7 +926,7 @@ function confetti(amount = 140) {
   document.body.appendChild(cv);
   const ctx = cv.getContext('2d');
   ctx.scale(dpr, dpr);
-  const colors = ['#ff7ac6', '#a78bfa', '#60a5fa', '#34d399', '#fde047', '#fb923c', '#ffffff'];
+  const colors = ['#d9b56c', '#f2f0eb', '#79c79a', '#ef8372', '#f0dba6', '#9adcf5'];
   const P = Array.from({ length: amount }, () => ({
     x: innerWidth / 2 + (Math.random() - 0.5) * 80, y: innerHeight * 0.35,
     vx: (Math.random() - 0.5) * 12, vy: -Math.random() * 13 - 4,
@@ -1299,7 +1444,7 @@ function priceHTML(c) {
     ${m.cmSuspect ? `<div class="v-warn price-warn">${icon('info')}<div><b>${t('cmSuspectTitle')}</b>
       <span>${t(m.usd != null ? 'cmSuspectText' : 'cmSuspectNoTp').replace('{cm}', money(m.cmSuspect.trend, 'EUR'))}</span></div></div>` : ''}
     <div class="verdict ${vcls}">${icon(vcls === 'up' ? 'up' : vcls === 'down' ? 'down' : 'flat')}<span>${verdict}</span></div>
-    ${pts.length >= 2 ? `<div class="chart-box"><div class="muted small">${t('cmTrend')}</div>${lineChart(pts.map(p => ({ v: p[1] })), { labels: pts.map(p => p[0]), color: vcls === 'down' ? '#fb7185' : '#34d399', fmt: x => money(x, 'EUR') })}</div>` : ''}
+    ${pts.length >= 2 ? `<div class="chart-box"><div class="muted small">${t('cmTrend')}</div>${lineChart(pts.map(p => ({ v: p[1] })), { labels: pts.map(p => p[0]), color: vcls === 'down' ? '#ef8372' : '#79c79a', fmt: x => money(x, 'EUR') })}</div>` : ''}
     <div class="price-grid">
       ${m.eur != null ? `<div><span>Cardmarket</span><b>${money(m.eur, 'EUR')}</b><em>${t('trendPrice')}</em></div>` : ''}
       ${m.low != null ? `<div><span>Cardmarket</span><b>${money(m.low, 'EUR')}</b><em>${t('lowPrice')}</em></div>` : ''}
@@ -1308,7 +1453,7 @@ function priceHTML(c) {
       ${m.ebay != null ? `<div><span>eBay</span><b>${money(m.ebay, 'USD')}</b><em>${t('marketPrice')}</em></div>` : ''}
       ${m.eur == null && m.usd == null ? `<div class="wide"><span>${t('noPrice')}</span></div>` : ''}
     </div>
-    ${own.length >= 2 ? `<div class="chart-box"><div class="muted small">${t('myHistory')}</div>${lineChart(own.slice(-30).map(p => ({ v: p.v })), { color: '#8b5cf6', fmt: x => money(x) })}</div>` : ''}
+    ${own.length >= 2 ? `<div class="chart-box"><div class="muted small">${t('myHistory')}</div>${lineChart(own.slice(-30).map(p => ({ v: p.v })), { color: '#d9b56c', fmt: x => money(x) })}</div>` : ''}
   </div>`;
 }
 
@@ -1388,29 +1533,37 @@ const sameFinish = (c, key) => x => x.game === c.game && x.apiId === c.apiId && 
 const ownedCount = (c, key) => sum(S.cards.filter(sameFinish(c, key)), x => x.qty || 1);
 const finishValue = (c, f, base) => unitValue(setFinish({ ...c, customValue: null, grade: null }, f, base));
 
-// Liste des versions d'une carte. counts : quantités à ajouter (nouvelle carte) ; sinon bouton « + » direct
+// Versions d'une carte, une pile par version. counts : quantités à ajouter (nouvelle carte) ;
+// sinon le compteur montre ce que tu possèdes et modifie directement la collection
 function finishRows(c, finishes, base, { counts, current } = {}) {
   const row = f => {
-    const n = ownedCount(c, f.key), k = counts?.get(f.key) || 0;
-    return `<div class="fin-row ${f.key === current || k ? 'on' : ''}" data-fin="${esc(f.key)}">
-      <span class="fin-swatch fin-${f.type} ${f.group}"></span>
-      <div class="fin-info"><b>${esc(finishName(f))}</b><span>${money(finishValue(c, f, base))}${n ? ` · <em>${icon('check')}${t('inCollection')} ×${n}</em>` : ''}</span></div>
-      ${counts ? `<div class="stepper sm"><button type="button" data-d="-1" aria-label="−">${icon('minus')}</button><output>${k}</output><button type="button" data-d="1" aria-label="+">${icon('plus')}</button></div>`
-        : f.key === current ? `<span class="fin-current">${t('thisCard')}</span>`
-          : `<button type="button" class="chip sm" data-addfin>${icon('plus')}${t('addShort')}</button>`}
+    const n = ownedCount(c, f.key), k = counts ? counts.get(f.key) || 0 : n, all = counts ? n + k : n;
+    const name = esc(finishName(f));
+    return `<div class="ver ${all ? '' : 'none'} ${f.key === (counts ? c.variant : current) ? 'on' : ''}" data-fin="${esc(f.key)}" style="--stack:${copiesShadow(all)}">
+      <button type="button" class="ver-top"><span class="ver-img ${finClass(setFinish({ ...c }, f, base))}">${thumbImg(cardSrc(c))}</span>
+        <b>${f.group === 'pattern' ? esc(f.label) : name}</b><span>${money(finishValue(c, f, base))}</span>${counts && n ? `<em>${t('inCollection')} ×${n}</em>` : ''}</button>
+      <div class="stepper sm"><button type="button" data-d="-1" aria-label="${t('removeOne')} ${name}" ${k ? '' : 'disabled'}>${icon('minus')}</button><output>${k}</output><button type="button" data-d="1" aria-label="${t('addOne')} ${name}">${icon('plus')}</button></div>
     </div>`;
   };
   const main = finishes.filter(f => f.group !== 'special' || f.key === current), special = finishes.filter(f => f.group === 'special' && f.key !== current);
   return `<section class="finishes">
-    <div class="v-head">${t(counts ? 'whichFinish' : 'finishesOfCard')}</div>
-    ${main.map(row).join('')}
-    ${special.length ? `<details class="fin-special" ${special.some(f => counts?.get(f.key)) ? 'open' : ''}><summary>${t('specialFinishes')} (${special.length})</summary>${special.map(row).join('')}</details>` : ''}
+    <h3>${t(counts ? 'whichFinish' : 'myVersions')}</h3>
+    <div class="vers">${main.map(row).join('')}</div>
+    ${special.length ? `<details class="fin-special" ${special.some(f => counts?.get(f.key)) ? 'open' : ''}><summary>${t('specialFinishes')} (${special.length})</summary><div class="vers">${special.map(row).join('')}</div></details>` : ''}
     <details class="fin-help"><summary>${icon('info')}${t('finishHelp')}</summary>
       <p><span class="fin-swatch fin-normal"></span><span>${t("finishHelp_normal")}</span></p>
       <p><span class="fin-swatch fin-holo"></span><span>${t("finishHelp_holo")}</span></p>
       <p><span class="fin-swatch fin-reverse"></span><span>${t("finishHelp_reverse")}</span></p>
     </details>
   </section>`;
+}
+
+// Redessine les versions sans perdre le défilement ni les volets ouverts
+function keepFinishes(box, html) {
+  const open = $$('details[open]', box).map(x => x.className), pos = $$('.vers', box).map(x => x.scrollLeft);
+  box.innerHTML = html;
+  $$('details', box).forEach(x => { if (open.includes(x.className)) x.open = true; });
+  $$('.vers', box).forEach((x, i) => { x.scrollLeft = pos[i] || 0; });
 }
 
 async function openAdd(r, { photo, list, finish } = {}) {
@@ -1493,9 +1646,7 @@ async function openAdd(r, { photo, list, finish } = {}) {
   };
   const drawFinishes = () => {
     if (!finishes) return;
-    const open = $$('#finishes details[open]', body).map(x => x.className);
-    $('#finishes', body).innerHTML = finishRows(c, finishes, base, { counts });
-    $$('#finishes details', body).forEach(x => { if (open.includes(x.className)) x.open = true; });
+    keepFinishes($('#finishes', body), finishRows(c, finishes, base, { counts }));
   };
   const refreshOwned = () => {
     if (finishes) {
@@ -1561,13 +1712,11 @@ function openCard(id, { review = false } = {}) {
   const fill = () => {
     const links = marketLinks(c);
     body.innerHTML = `
-    <div class="detail-head">
-      ${cardVisual(c, 'md')}
+    <div class="detail-head big">
+      ${cardVisual(c, 'lg')}
       <div class="detail-info">
-        <span class="game-tag inline" style="--g:${GAMES[c.game].color}">${GAMES[c.game].label}</span>
         <h2>${esc(c.name)}</h2>
-        <div class="muted">${esc(c.set || '')}</div>
-        <div class="muted small">${c.number ? `#${esc(c.number)}${c.setTotal ? '/' + c.setTotal : ''}` : ''} ${c.rarity ? '· ' + esc(c.rarity) : ''}</div>
+        <div class="muted">${[c.set, c.number && `n° ${c.number}${c.setTotal ? '/' + c.setTotal : ''}`, c.rarity].filter(Boolean).map(esc).join(', ')}</div>
         ${c.artist ? `<div class="muted small">${t('artist')} : ${esc(c.artist)}</div>` : ''}
         <div class="muted small">${t('addedOn')} ${new Date(c.addedAt).toLocaleDateString(locale())}</div>
       </div>
@@ -1585,11 +1734,12 @@ function openCard(id, { review = false } = {}) {
       <button class="btn danger" id="c-del">${icon('trash')}${t('delete')}</button>
     </div>`;
     bindTilt(body);
-    bindFields(body, c, async () => { dirty = true; $('#price', body).innerHTML = priceHTML(c); await saveCard(c); });
+    let redrawFinishes = null;
+    bindFields(body, c, async () => { dirty = true; $('#price', body).innerHTML = priceHTML(c); await saveCard(c); redrawFinishes?.(); });
 
     // Normale, holo, reverse… : ajouter une autre version, ou corriger celle de cette carte
     if (c.game === 'pokemon') providers.pokemon.getDetails(c.apiId, c.lang).then(d => {
-      if (!body.isConnected || !d.finishes?.length) return;
+      if (!body.isConnected || !S.cards.includes(c) || !d.finishes?.length) return;
       const box = $('#finishes', body), key0 = c.variant || 'normal';
       // carte enregistrée avant la gestion des versions : on la rattache à la bonne
       if (!c.finishes) {
@@ -1601,9 +1751,9 @@ function openCard(id, { review = false } = {}) {
       if (!d.finishes.some(f => f.key === (c.variant || 'normal'))) {
         d.finishes.unshift({ key: c.variant || 'normal', type: finType(c), label: c.variantLabel || undefined, group: 'base', pricing: c.pricingRaw?.own ? c.pricingRaw : undefined });
       }
-      const draw = () => {
-        box.innerHTML = finishRows(c, d.finishes, d.pricingRaw, { current: c.variant || 'normal' })
-          + `<label class="fin-fix muted small">${t('fixFinish')} <select>${d.finishes.map(f => `<option value="${esc(f.key)}" ${f.key === (c.variant || 'normal') ? 'selected' : ''}>${esc(finishName(f))}</option>`).join('')}</select></label>`;
+      const draw = redrawFinishes = () => {
+        keepFinishes(box, finishRows(c, d.finishes, d.pricingRaw, { current: c.variant || 'normal' })
+          + `<label class="fin-fix">${t('fixFinish')} <select>${d.finishes.map(f => `<option value="${esc(f.key)}" ${f.key === (c.variant || 'normal') ? 'selected' : ''}>${esc(finishName(f))}</option>`).join('')}</select></label>`);
         $('select', box).onchange = async e => {
           const f = d.finishes.find(x => x.key === e.target.value);
           // déjà une carte identique dans cette version : on regroupe les exemplaires
@@ -1628,24 +1778,56 @@ function openCard(id, { review = false } = {}) {
       draw();
       box.onclick = async e => {
         const row = e.target.closest('[data-fin]');
-        if (!row || !e.target.closest('[data-addfin]')) return;
-        const f = d.finishes.find(x => x.key === row.dataset.fin);
+        if (!row) return;
+        const f = d.finishes.find(x => x.key === row.dataset.fin), btn = e.target.closest('[data-d]');
+        if (!btn) {
+          // voir la version : son reflet sur la grande carte et son prix (ou sa fiche si on la possède)
+          const mine = S.cards.find(sameFinish(c, f.key));
+          if (mine && mine !== c && f.key !== (c.variant || 'normal')) { closeSheet(); setTimeout(() => openCard(mine.uid), 360); return; }
+          const look = setFinish({ ...c, customValue: null, grade: null }, f, d.pricingRaw);
+          const shown = f.key === (c.variant || 'normal') ? c : look;
+          $('.holo-card', body).outerHTML = cardVisual(shown, 'lg');
+          $('#price', body).innerHTML = priceHTML(shown);
+          $$('.ver', box).forEach(x => x.classList.toggle('on', x === row));
+          bindTilt(body);
+          return;
+        }
+        const refresh = async () => {
+          snapshotValue(); dirty = true;
+          navigator.vibrate?.(12);
+          const q = $('#f-qty', body); if (q) q.textContent = c.qty || 1;
+          $('#price', body).innerHTML = priceHTML(c);
+          draw();
+        };
+        if (btn.dataset.d === '-1') {
+          // on retire d'abord un exemplaire sans gradation ni note ; la dernière carte demande confirmation
+          const list = S.cards.filter(sameFinish(c, f.key)).sort((a, b) => (!!a.grade + !!a.notes) - (!!b.grade + !!b.notes) || (b === c) - (a === c));
+          const x = list.find(y => (y.qty || 1) > 1) || list[0];
+          if (!x) return;
+          if ((x.qty || 1) > 1) { x.qty--; await saveCard(x); return refresh(); }
+          if (!confirm(t('confirmDelete').replace('{n}', `${x.name} (${finishName(x)})`))) return;
+          S.cards = S.cards.filter(y => y !== x);
+          await db.del(x.uid);
+          clearVersionFlag(x.uid);
+          await refresh();
+          if (x === c) closeSheet();
+          return;
+        }
+        if (f.key === (c.variant || 'normal')) { c.qty = (c.qty || 1) + 1; await saveCard(c); return refresh(); }
         const x = setFinish({
           ...c, uid: newId(), qty: 1, history: [], photo: null, purchase: null, grade: '', notes: '', customValue: null,
           condition: 'NM', addedAt: Date.now(), finishes: lightFinishes(d.finishes),
         }, f, d.pricingRaw);
         const same = S.cards.find(y => sameFinish(x, f.key)(y) && y.condition === 'NM' && !y.grade);
         if (same) { same.qty = (same.qty || 1) + 1; await saveCard(same); } else { pushHistory(x); await saveCard(x); }
-        snapshotValue(); dirty = true;
-        navigator.vibrate?.([20, 40, 20]);
         toast(`${icon('check')} <b>${esc(c.name)}</b> ${esc(finishName(f))} ${t(c.list === 'wishlist' ? 'addedWish' : 'added')}`, 'ok');
-        draw();
+        refresh();
       };
     }).catch(() => {});
 
     // Autres versions (avec alerte si une version plus rare et plus chère existe)
     otherVersions(c).then(vs => {
-      if (!body.isConnected || !vs.length) return;
+      if (!body.isConnected || !S.cards.includes(c) || !vs.length) return; // carte supprimée entre-temps : surtout ne pas la réenregistrer
       const box = $('#versions', body);
       $('#price', body).innerHTML = priceHTML(c); // le prix peut changer (produit Cardmarket partagé)
       saveCard(c);
@@ -1855,11 +2037,8 @@ function renderStats() {
 
   view.innerHTML = `
     <h1 class="page-title">${t('tab_stats')}</h1>
-    <section class="hero">
-      <div class="hero-label">${t('collectionValue')}</div>
-      <div class="hero-value">${money(total)} ${m30 != null ? trendBadge(m30, false) : ''}</div>
-      <div class="hero-sub">${m30 != null ? t('marketTrend30') : ''}</div>
-    </section>
+    <section class="worth"><div><span>${t('myCollection')}</span><strong>${money(total)}</strong></div>
+      ${m30 != null ? `<div class="worth-d ${m30 < 0 ? 'down' : 'up'}"><b>${pct(m30)}</b><span>${t('inDays').replace('{n}', 30)}</span></div>` : ''}</section>
     <div class="kpis">
       <div class="kpi"><span>${t('cardsOwned')}</span><b>${count}</b><em>${col.length} ${t('unique')}</em></div>
       <div class="kpi"><span>${t('avgValue')}</span><b>${money(avg)}</b><em>${t('perCard')}</em></div>
@@ -1869,13 +2048,13 @@ function renderStats() {
 
     ${mpts.length ? `<section class="panel">
       <div class="panel-head"><h3>${t('marketAnalysis')}</h3><span class="muted small">Cardmarket · ${withAvg.length} ${t('cards')}</span></div>
-      ${lineChart(mpts.map(p => ({ v: p[1] })), { labels: mpts.map(p => p[0]), color: m30 < 0 ? '#fb7185' : '#34d399', fmt: x => money(x) })}
+      ${lineChart(mpts.map(p => ({ v: p[1] })), { labels: mpts.map(p => p[0]), color: m30 < 0 ? '#ef8372' : '#79c79a', fmt: x => money(x) })}
       <p class="muted small">${t('marketAnalysisHelp')}</p>
     </section>` : ''}
 
     <section class="panel">
       <div class="panel-head"><h3>${t('valueHistory')}</h3><span class="muted small">${vh.length} ${t('points')}</span></div>
-      ${vh.length >= 2 ? lineChart(vh.slice(-60).map(p => ({ v: p[k] })), { labels: vh.slice(-60).map((p, i, a) => (i === 0 || i === a.length - 1 ? new Date(p.t).toLocaleDateString(locale(), { day: 'numeric', month: 'short' }) : '')), color: '#8b5cf6', fmt: x => money(x) }) : `<p class="muted small">${t('historyHelp')}</p>`}
+      ${vh.length >= 2 ? lineChart(vh.slice(-60).map(p => ({ v: p[k] })), { labels: vh.slice(-60).map((p, i, a) => (i === 0 || i === a.length - 1 ? new Date(p.t).toLocaleDateString(locale(), { day: 'numeric', month: 'short' }) : '')), color: '#d9b56c', fmt: x => money(x) }) : `<p class="muted small">${t('historyHelp')}</p>`}
     </section>
 
     ${ups.length || downs.length ? `<section class="panel">
@@ -2074,8 +2253,8 @@ async function refreshAll(silent = false) {
   toast(`${icon('check')} ${ok}/${S.cards.length} ${t('pricesUpdated')}`, 'ok');
   // pas de re-dessin brutal si l'utilisateur est en train de parcourir la page : on met juste à jour la valeur
   if (!sheets.length && S.route !== 'scan') {
-    if (window.scrollY < 80 && (S.route !== 'collection' || S.colTab === 'overview')) rerender();
-    else if ($('#hero-num')) countUp($('#hero-num'), sum(S.cards.filter(inCollection), c => lineValue(c)));
+    if (window.scrollY < 80 && S.route !== 'set') rerender();
+    else if ($('#worth-num')) countUp($('#worth-num'), sum(S.cards.filter(inCollection), c => lineValue(c)));
   }
 }
 
