@@ -1,8 +1,8 @@
 // Service worker : appli utilisable hors ligne + cache des images de cartes
-const VERSION = 'holovault-v8';
+const VERSION = 'holovault-v9';
 const SHELL = [
   './', './index.html', './css/styles.css', './manifest.webmanifest',
-  './js/app.js', './js/api.js', './js/db.js', './js/i18n.js', './js/icons.js', './js/charts.js', './js/scanner.js', './js/match.js',
+  './js/app.js', './js/api.js', './js/db.js', './js/i18n.js', './js/icons.js', './js/charts.js', './js/scanner.js', './js/match.js', './data/extras.json',
   './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png',
 ];
 const IMG_CACHE = 'holovault-img-v2';
@@ -10,7 +10,7 @@ const IMG_MAX = 2500; // nombre max d'images gardées
 // Hôtes qui autorisent le CORS : on les télécharge en mode « cors » pour obtenir une réponse lisible.
 // (Une réponse « opaque » compte pour ~7 Mo dans le quota du navigateur : quelques centaines
 //  de miniatures suffisaient à saturer le stockage et à ralentir tout le téléphone.)
-const CORS_HOSTS = ['assets.tcgdex.net', 'cards.scryfall.io', 'svgs.scryfall.io', 'fonts.gstatic.com', 'fonts.googleapis.com', 'cdn.jsdelivr.net'];
+const CORS_HOSTS = ['assets.tcgdex.net', 'cards.scryfall.io', 'svgs.scryfall.io', 'tcgplayer-cdn.tcgplayer.com', 'fonts.gstatic.com', 'fonts.googleapis.com', 'cdn.jsdelivr.net'];
 const OTHER_IMG_HOSTS = ['images.ygoprodeck.com'];
 
 self.addEventListener('install', e => {
@@ -38,6 +38,14 @@ self.addEventListener('fetch', e => {
   if (url.origin === location.origin) {
     e.respondWith((async () => {
       const cache = await caches.open(VERSION);
+      // catalogue complémentaire (cartes et prix) : toujours la dernière version si le réseau répond
+      if (url.pathname.endsWith('/data/extras.json')) {
+        try {
+          const res = await fetch(req, { cache: 'no-cache' });
+          if (res.ok) { cache.put(req, res.clone()); return res; }
+        } catch { /* hors ligne */ }
+        return (await cache.match(req, { ignoreSearch: true })) || Response.error();
+      }
       const hit = await cache.match(req, { ignoreSearch: true });
       const update = fetch(req).then(res => { if (res.ok) cache.put(req, res.clone()); return res; });
       if (hit) { e.waitUntil(update.catch(() => {})); return hit; }

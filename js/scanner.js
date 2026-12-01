@@ -1,5 +1,7 @@
 // Caméra + lecture du texte de la carte (OCR Tesseract.js, exécuté sur le téléphone)
 const TESSERACT_URL = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
+import { parsePromo } from './api.js';
+
 let stream = null;
 let workerPromise = null;
 
@@ -219,6 +221,11 @@ function parseNumber(text, game) {
   for (const t of variants) {
     const sp = t.match(/((?:TG|GG|SV|RC)?\d{1,3})\s{0,2}[\/\\|]\s{0,2}((?:TG|GG|SV|RC)?\d{2,3})/i);
     if (sp) return { number: sp[1].toUpperCase(), total: sp[2].replace(/\D/g, '') };
+  }
+  // promos sans total : « MEP FR 117 », « SVP 044 », « SWSH123 »…
+  if (game === 'pokemon') {
+    const promo = variants.map(parsePromo).find(Boolean);
+    if (promo) return { number: /^\d/.test(promo.number) ? `${promo.setId.toUpperCase()} ${promo.number}` : promo.number };
   }
   if (game === 'mtg') {
     const lone = variants[0].match(/\b(\d{1,4})\b/);

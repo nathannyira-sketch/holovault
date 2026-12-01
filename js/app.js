@@ -1,5 +1,5 @@
 import { db } from './db.js';
-import { providers, market, fetchRate, marketLinks, GAMES, listSets, correctNames, warmDictionary, setCards, normNum, setRate } from './api.js';
+import { providers, market, fetchRate, marketLinks, GAMES, listSets, correctNames, warmDictionary, setCards, normNum, setRate, isPromoSet } from './api.js';
 import { visualScores } from './match.js';
 import * as scanner from './scanner.js';
 import { t, setLang, getLang } from './i18n.js';
@@ -385,12 +385,15 @@ function groupSets(items) {
   }
   for (const g of m.values()) {
     const meta = setMeta[g.key];
+    // Promos : numérotation libre (trous, SM129…), on compte les cartes du classeur plutôt qu'un total officiel
+    const promo = g.game === 'pokemon' && isPromoSet(g.setId);
+    if (promo) g.total = null;
     if (meta) { g.logo = g.logo || meta.logo; g.total = g.total || meta.total; }
     g.value = sum(g.cards, c => lineValue(c));
     g.count = sum(g.cards, c => c.qty || 1);
     const nums = new Set(g.cards.map(c => normNum(c.number)));
     g.unique = nums.size;
-    g.mainOwned = g.total ? [...nums].filter(n => /^\d+$/.test(n) && +n >= 1 && +n <= g.total).length : g.unique;
+    g.mainOwned = promo ? Math.min(g.unique, g.total || g.unique) : g.total ? [...nums].filter(n => /^\d+$/.test(n) && +n >= 1 && +n <= g.total).length : g.unique;
     g.extra = g.unique - g.mainOwned; // cartes « secrètes » au-delà du total officiel
     g.pct = g.total ? Math.min(1, g.mainOwned / g.total) : null;
     g.last = Math.max(...g.cards.map(c => c.addedAt || 0));
@@ -407,10 +410,13 @@ async function enrichSets(groups, onDone) {
   await Promise.all(games.map(async game => {
     try {
       const sets = await listSets(game, S.settings.cardLang);
-      missing.filter(g => g.game === game).forEach(g => {
+      await Promise.all(missing.filter(g => g.game === game).map(async g => {
         const s = sets.find(x => x.id === (game === 'yugioh' ? g.set : g.setId));
-        setMeta[g.key] = s ? { logo: s.logo, total: s.total } : {};
-      });
+        const total = game === 'pokemon' && isPromoSet(g.setId)
+          ? (await setCards(game, g.lang || S.settings.cardLang, { setId: g.setId, set: g.set })).length
+          : s?.total;
+        setMeta[g.key] = s ? { logo: s.logo, total } : {};
+      }));
     } catch { /* hors ligne : on garde ce qu'on a */ }
   }));
   onDone();
@@ -1486,7 +1492,7 @@ function renderStats() {
 
   // Progression des séries (Pokémon)
   const sets = {};
-  col.filter(c => c.game === 'pokemon' && c.setTotal).forEach(c => {
+  col.filter(c => c.game === 'pokemon' && c.setTotal && !isPromoSet(c.setId)).forEach(c => {
     const s = sets[c.setId] || (sets[c.setId] = { name: c.set, total: c.setTotal, logo: c.setLogo, nums: new Set() });
     s.nums.add(String(c.number).replace(/^0+/, ''));
   });

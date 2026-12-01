@@ -88,13 +88,109 @@ function pokemonSets(lang) {
 
 const tcgdexImg = (base, q) => (base ? `${base}/${q}.webp` : null);
 
-// Contenu complet d'une série (liste de ses cartes)
+// Séries de cartes promotionnelles (numérotation libre, pas de total officiel fiable)
+const PROMO_SETS = new Set(['mep', 'svp', 'swshp', 'smp', 'xyp', 'bwp', 'hgssp', 'dpp', 'np', 'basep', 'wp', 'miscp']);
+export const isPromoSet = id => PROMO_SETS.has(id);
+const officialTotal = (id, count) => (isPromoSet(id) ? null : count?.official || count?.total || null);
+
+// « MEP 117 », « MEP FR 117 », « SVP044 », « SWSH123 », « SM129 »… → série promo + numéro
+export function parsePromo(text) {
+  const s = String(text || '').toUpperCase();
+  let m = s.match(/(?:^|[^A-Z])(MEP|SVP)[\s.\-]*(?:FR|EN)?[\s.\-]*(\d{1,3})(?!\d)/);
+  if (m) return { setId: m[1].toLowerCase(), number: m[2].padStart(3, '0') };
+  m = s.match(/(?:^|[^A-Z0-9])(SWSH|SM|XY|BW)(\d{2,3})(?![\d/])/);
+  if (m) return { setId: `${m[1].toLowerCase()}p`, number: m[1] + m[2] };
+  return null;
+}
+
+// ---------- catalogue complémentaire (data/extras.json, généré par tools/build-extras.ps1) ----------
+// Cartes absentes de TCGdex (promos récentes, versions tamponnées…) et images manquantes.
+const EMPTY_EXTRAS = { sets: [], cards: [], images: {} };
+let extrasPromise = null;
+function loadExtras() {
+  if (!extrasPromise) {
+    extrasPromise = getJSON(new URL('../data/extras.json', import.meta.url).href)
+      .then(d => d || EMPTY_EXTRAS)
+      .catch(() => { extrasPromise = null; return EMPTY_EXTRAS; });
+  }
+  return extrasPromise;
+}
+const tcgpImg = (id, big) => (id ? `https://tcgplayer-cdn.tcgplayer.com/product/${id}_${big ? 'in_1000x1000' : '200w'}.jpg` : null);
+const isExtra = id => String(id).startsWith('tcgp-');
+const STAMPED = /staff|pokemon center|stamp|prerelease|exclusive/i;
+const setOfId = id => id.slice(0, id.lastIndexOf('-'));
+const thumbOf = (c, extras) => tcgdexImg(c.image, 'low') || tcgpImg(extras.images[c.id]);
+
+function extraToResult(x, lang, setName) {
+  return {
+    game: 'pokemon', apiId: x.id, lang, name: (lang === 'fr' && x.fr) || x.en, altName: x.en,
+    number: x.number, set: setName || x.set, setId: x.set, setTotal: null,
+    rarity: [x.rarity, x.label].filter(Boolean).join(' · '), stamped: STAMPED.test(x.label || ''),
+    thumb: tcgpImg(x.id.slice(5)),
+  };
+}
+
+// Génération de chaque série, lue dans l'API (l'ancienne méthode se basait sur l'adresse du logo :
+// une série sans logo, comme Règne Delta ou les promos MEP, tombait dans « Autre » en bas du menu)
+let serieIndexPromise = null;
+function serieIndex() {
+  if (!serieIndexPromise) {
+    serieIndexPromise = (async () => {
+      const stored = await db.getMeta('serieIndex').catch(() => null);
+      if (stored && Date.now() - stored.t < 864e5) return stored;
+      try {
+        const series = await getJSON(`${TCGDEX}/en/series`);
+        const full = await Promise.all(series.map(s => getJSON(`${TCGDEX}/en/series/${encodeURIComponent(s.id)}`)));
+        const out = { t: Date.now(), sets: {}, names: {} };
+        // l'ordre de /series n'est pas toujours chronologique : on trie par date de sortie quand elle existe
+        full.filter(Boolean).map((s, i) => ({ s, i })).sort((a, b) => (a.s.releaseDate || '').localeCompare(b.s.releaseDate || '') || a.i - b.i)
+          .forEach(({ s }, k) => {
+            out.names[s.id] = s.name;
+            (s.sets || []).forEach((x, j) => { out.sets[x.id] = { serie: s.id, order: k * 1000 + j }; });
+          });
+        db.setMeta('serieIndex', out).catch(() => {});
+        return out;
+      } catch {
+        serieIndexPromise = null;
+        return stored || { sets: {}, names: {} };
+      }
+    })();
+  }
+  return serieIndexPromise;
+}
+const pocketSets = async () => new Set(Object.entries((await serieIndex()).sets).filter(([, v]) => v.serie === 'tcgp').map(([id]) => id));
+
+// Contenu complet d'une série : langue choisie + cartes connues seulement en anglais + catalogue complémentaire
+//  - cards  : cartes de la série (classeur)
+//  - others : cartes trouvables à la recherche mais hors classeur (anglais seulement, versions tamponnées)
 const setCardsCache = {};
 function pokemonSetCards(lang, setId) {
   const k = `${lang}|${setId}`;
   if (!setCardsCache[k]) {
-    setCardsCache[k] = getJSON(`${TCGDEX}/${lang}/sets/${encodeURIComponent(setId)}`)
-      .catch(e => { delete setCardsCache[k]; throw e; });
+    setCardsCache[k] = (async () => {
+      const get = l => getJSON(`${TCGDEX}/${l}/sets/${encodeURIComponent(setId)}`);
+      const [loc, en, extras] = await Promise.all([get(lang), lang === 'en' ? null : get('en').catch(() => null), loadExtras()]);
+      const base = loc || en;
+      const xSet = extras.sets.find(s => s.id === setId);
+      if (!base && !xSet) return null;
+      const name = base?.name || xSet.name;
+      const enImg = Object.fromEntries((en?.cards || []).map(c => [c.id, c.image]));
+      const norm = (c, l) => ({
+        game: 'pokemon', apiId: c.id, lang: l, name: c.name, number: c.localId, set: name, setId,
+        setTotal: officialTotal(setId, base.cardCount), thumb: thumbOf({ id: c.id, image: c.image || enImg[c.id] }, extras),
+      });
+      const cards = (base?.cards || []).map(c => norm(c, loc ? lang : 'en'));
+      const ids = new Set(cards.map(c => c.apiId));
+      const others = (en?.cards || []).filter(c => !ids.has(c.id)).map(c => norm(c, 'en'));
+      const nums = new Set([...cards, ...others].map(c => normNum(c.number)));
+      extras.cards.filter(x => x.set === setId).map(x => extraToResult(x, lang, name))
+        .sort((a, b) => a.stamped - b.stamped) // la version normale d'abord
+        .forEach(r => {
+          const n = normNum(r.number);
+          if (nums.has(n)) { if (r.stamped) others.push(r); } else { nums.add(n); cards.push(r); }
+        });
+      return { id: setId, name, cards, others };
+    })().catch(e => { delete setCardsCache[k]; throw e; });
   }
   return setCardsCache[k];
 }
@@ -107,47 +203,68 @@ const looseMatch = (names, cardName) => names.some(nm => {
 
 const pokemon = {
   async search(query, { lang = 'fr', number, total, candidates = [], setId } = {}) {
+    query = (query || '').trim();
+    // « MEP 117 » tapé dans le numéro (ou dans le nom) : série promo + numéro
+    let promo = parsePromo(number);
+    if (!promo && !number) {
+      promo = parsePromo(query);
+      if (promo) query = '';
+    }
+    if (promo) { number = promo.number; total = null; }
+
     if (setId) {
       // Série choisie : on parcourt ses cartes (marche même sans nom, ou avec juste le numéro)
       const s = await pokemonSetCards(lang, setId);
       if (!s) return [];
-      const all = (s.cards || []).map(c => ({
-        game: 'pokemon', apiId: c.id, lang, name: c.name, number: c.localId,
-        set: s.name, setId: s.id, setTotal: s.cardCount?.official, thumb: tcgdexImg(c.image, 'low'),
-      }));
+      const all = [...s.cards, ...s.others];
       const names = [query, ...candidates].map(x => (x || '').trim()).filter(x => x.length >= 2);
       const n = number ? normNum(number) : null;
-      const list = names.length || n
-        ? all.filter(r => (names.length && looseMatch(names, r.name)) || (n && normNum(r.number) === n))
-        : all;
+      const list = (names.length || n
+        ? all.filter(r => (names.length && (looseMatch(names, r.name) || (r.altName && looseMatch(names, r.altName)))) || (n && normNum(r.number) === n))
+        : all).map(r => ({ ...r }));
+      if (!names.length && !n) return list.sort(byNumber);
       return rank(list, { query: names, number, total }).slice(0, 300);
     }
-    const sets = await pokemonSets(lang);
-    const fetchQ = q => getJSON(`${TCGDEX}/${lang}/cards?${q}&pagination:itemsPerPage=500`).catch(() => null);
+    const [sets, extras, pocket] = await Promise.all([pokemonSets(lang), loadExtras(), pocketSets()]);
+    const fetchQ = (q, l = lang) => getJSON(`${TCGDEX}/${l}/cards?${q}&pagination:itemsPerPage=500`).catch(() => null);
     const fetchName = q => fetchQ(`name=${encodeURIComponent(q)}`);
-    const setTotalOf = c => sets[c.id.slice(0, c.id.lastIndexOf('-'))]?.cardCount?.official;
-    query = (query || '').trim();
+    const setTotalOf = c => sets[setOfId(c.id)]?.cardCount?.official;
     // Noms à essayer : la saisie + les autres mots candidats lus sur la carte
     const names = [...new Set([query, ...candidates.slice(0, 5)].filter(w => w && w.length >= 3))];
     // 1) chaque nom + ce nom sans sa 1re lettre (gère « Evoli » / « Évoli » et une 1re lettre mal lue)
     // 2) numéro exact dans une série de la bonne taille (fonctionne même si le nom est illisible)
-    const byNumber = async () => {
-      if (!number || !total) return [];
+    const byNum = async () => {
+      if (!number || promo || (!total && names.length)) return [];
       const variants = [...new Set([number, normNum(number), String(normNum(number)).padStart(3, '0')])];
       const res = (await Promise.all(variants.map(v => fetchQ(`localId=${encodeURIComponent(v)}`)))).flat().filter(Boolean);
+      if (!total) return res.filter(c => normNum(c.localId) === normNum(number)); // numéro seul, sans nom
       const exact = res.filter(c => +setTotalOf(c) === +total);
       // un chiffre du total mal lu (164 au lieu de 165) : on tolère ±1 s'il n'y a rien d'exact
       return exact.length ? exact : res.filter(c => Math.abs(+setTotalOf(c) - +total) === 1);
+    };
+    // 3) série promo reconnue sur la carte (ex. MEP 117)
+    const byPromo = async () => {
+      if (!promo) return [];
+      const s = await pokemonSetCards(lang, promo.setId).catch(() => null);
+      return [...(s?.cards || []), ...(s?.others || [])].filter(r => normNum(r.number) === normNum(number)).map(r => ({ ...r }));
     };
     const nameReqs = names.flatMap(nm => {
       const first = nm.split(' ')[0];
       return [fetchName(nm), first.length >= 4 ? fetchName(first.slice(1)) : null];
     });
-    const [n, ...byName] = await Promise.all([byNumber(), ...nameReqs]);
+    const [n, promoHits, ...byName] = await Promise.all([byNum(), byPromo(), ...nameReqs]);
     const nameHits = byName.flatMap(r => r || []);
     let list = [...(n || []), ...nameHits];
-    // 3) repli : chaque mot (du plus long au plus court) et ses fragments
-    if (!nameHits.length) {
+
+    // Cartes du catalogue complémentaire (sauf celles que TCGdex connaît désormais)
+    const fromExtras = extras.cards
+      .map(x => extraToResult(x, lang, sets[x.set]?.name || extras.sets.find(s => s.id === x.set)?.name))
+      .filter(r => (names.length
+        ? names.some(nm => [r.name, r.altName].some(v => fold(v).includes(fold(nm)) || levSim(fold(nm), fold(v)) >= 0.75))
+        : number && !promo && normNum(r.number) === normNum(number)));
+
+    // 4) repli : chaque mot (du plus long au plus court) et ses fragments
+    if (names.length && !nameHits.length && !fromExtras.length && !promoHits.length) {
       const words = [...new Set(names.flatMap(nm => nm.split(' ')).filter(w => w.length >= 4).sort((x, y) => y.length - x.length))];
       for (const w of words) {
         let r = null;
@@ -160,33 +277,58 @@ const pokemon = {
       }
     }
     const seen = new Set();
-    list = list.filter(c => !seen.has(c.id) && seen.add(c.id));
+    list = list.filter(c => !seen.has(c.id) && seen.add(c.id) && !pocket.has(setOfId(c.id)));
     const out = list.map(c => {
-      const setId = c.id.slice(0, c.id.lastIndexOf('-'));
-      const s = sets[setId];
+      const sid = setOfId(c.id), s = sets[sid];
       return {
         game: 'pokemon', apiId: c.id, lang, name: c.name, number: c.localId,
-        set: s?.name || setId, setId, setTotal: s?.cardCount?.official,
-        thumb: tcgdexImg(c.image, 'low') || (s?.logo ? `${s.logo}.webp` : null),
+        set: s?.name || sid, setId: sid, setTotal: officialTotal(sid, s?.cardCount),
+        thumb: thumbOf(c, extras) || (s?.logo ? `${s.logo}.webp` : null),
       };
     });
-    return rank(out, { query: names, number, total }).slice(0, 80);
+    const have = new Set(out.map(r => `${r.setId}|${normNum(r.number)}`));
+    const ids = new Set(out.map(r => r.apiId));
+    [...promoHits, ...fromExtras].forEach(r => {
+      if (ids.has(r.apiId) || (isExtra(r.apiId) && !r.stamped && have.has(`${r.setId}|${normNum(r.number)}`))) return;
+      ids.add(r.apiId);
+      out.push(r);
+    });
+    const ranked = rank(out, { query: names, number, total });
+    if (promo) {
+      ranked.forEach(r => { if (r.setId === promo.setId && r.numMatch) r.score += 6; });
+      ranked.sort((x, y) => y.score - x.score);
+    }
+    return ranked.slice(0, 80);
   },
 
   async getDetails(apiId, lang = 'fr') {
-    const c = await getJSON(`${TCGDEX}/${lang}/cards/${encodeURIComponent(apiId)}`);
+    const extras = await loadExtras();
+    if (isExtra(apiId)) {
+      const x = extras.cards.find(c => c.id === apiId);
+      if (!x) throw new Error('not found');
+      const sets = await pokemonSets(lang === 'fr' ? 'fr' : 'en');
+      const r = extraToResult(x, lang, sets[x.set]?.name || extras.sets.find(s => s.id === x.set)?.name);
+      const p = x.prices || {};
+      return {
+        ...r, setLogo: null, artist: null, image: tcgpImg(apiId.slice(5), true),
+        variantsAvailable: { normal: !!p.normal, holo: !!p.holofoil, reverse: !!p.reverseHolofoil, firstEdition: false },
+        pricingRaw: x.prices ? { tcgplayer: { unit: 'USD', updated: extras.updated, ...p } } : null,
+      };
+    }
+    const get = l => getJSON(`${TCGDEX}/${l}/cards/${encodeURIComponent(apiId)}`);
+    // Carte absente dans cette langue (promo connue seulement en anglais, carte japonaise…) : fiche anglaise
+    let c = await get(lang);
+    if (!c && lang !== 'en') c = await get('en');
     if (!c) throw new Error('not found');
     let image = c.image;
-    if (!image && lang !== 'en') {
-      const en = await getJSON(`${TCGDEX}/en/cards/${encodeURIComponent(apiId)}`).catch(() => null);
-      image = en?.image;
-    }
+    if (!image && lang !== 'en') image = (await get('en').catch(() => null))?.image;
+    const sid = c.set?.id, alt = extras.images[c.id];
     return {
       game: 'pokemon', apiId: c.id, lang, name: c.name, number: c.localId,
-      set: c.set?.name, setId: c.set?.id, setTotal: c.set?.cardCount?.official,
+      set: c.set?.name, setId: sid, setTotal: officialTotal(sid, c.set?.cardCount),
       setLogo: c.set?.logo ? `${c.set.logo}.webp` : null,
       rarity: c.rarity, artist: c.illustrator,
-      image: tcgdexImg(image, 'high'), thumb: tcgdexImg(image, 'low'),
+      image: tcgdexImg(image, 'high') || tcgpImg(alt, true), thumb: tcgdexImg(image, 'low') || tcgpImg(alt),
       variantsAvailable: c.variants || null,
       pricingRaw: c.pricing || null,
     };
@@ -389,14 +531,35 @@ export function listSets(game, lang = 'fr') {
   const year = d => (d || '').slice(0, 4) || '—';
   const p = (async () => {
     if (game === 'pokemon') {
-      const [sets, series] = await Promise.all([getJSON(`${TCGDEX}/${lang}/sets`), getJSON(`${TCGDEX}/${lang}/series`).catch(() => [])]);
+      const [local, en, series, index, extras] = await Promise.all([
+        getJSON(`${TCGDEX}/${lang}/sets`),
+        lang === 'en' ? null : getJSON(`${TCGDEX}/en/sets`).catch(() => null),
+        getJSON(`${TCGDEX}/${lang}/series`).catch(() => null),
+        serieIndex(), loadExtras(),
+      ]);
+      if (!local) throw new Error('no sets');
       const serieName = Object.fromEntries((series || []).map(s => [s.id, s.name]));
-      const serieOrder = Object.fromEntries((series || []).map((s, i) => [s.id, i]));
-      const serieOf = s => { const parts = (s.logo || s.symbol || '').split('/'); return parts.length > 3 ? parts[parts.length - 3] : 'misc'; };
-      return (sets || []).map((s, i) => ({ id: s.id, name: s.name, total: s.cardCount?.official, serie: serieOf(s), i, logo: s.logo ? `${s.logo}.webp` : null }))
-        .filter(s => s.serie !== 'tcgp') // Pokémon TCG Pocket : jeu mobile, pas de cartes physiques
-        .sort((a, b) => ((serieOrder[b.serie] ?? -1) - (serieOrder[a.serie] ?? -1)) || (b.i - a.i))
-        .map(s => ({ id: s.id, name: s.name, total: s.total, logo: s.logo, group: serieName[s.serie] || s.serie }));
+      const ids = new Set(local.map(s => s.id));
+      // Séries qui n'existent qu'en anglais dans la base : ajoutées et signalées « (EN) »
+      const all = [...local, ...(en || []).filter(s => !ids.has(s.id)).map(s => ({ ...s, name: `${s.name} (EN)` }))];
+      const info = s => index.sets[s.id] || { serie: 'misc', order: -1 };
+      const list = all.filter(s => info(s).serie !== 'tcgp') // Pokémon TCG Pocket : jeu mobile, pas de cartes physiques
+        .map(s => ({
+          id: s.id, name: s.name, total: s.cardCount?.official || s.cardCount?.total,
+          logo: s.logo ? `${s.logo}.webp` : null, promo: isPromoSet(s.id), order: info(s).order,
+          group: serieName[info(s).serie] || index.names[info(s).serie] || info(s).serie,
+        }))
+        .sort((a, b) => b.order - a.order);
+      // Les promos ont leur propre rubrique, tout en haut ; nom de la génération ajouté pour s'y retrouver
+      const promos = list.filter(s => s.promo).map(s => ({
+        ...s, total: s.total + extras.cards.filter(x => x.set === s.id && !STAMPED.test(x.label || '')).length,
+        name: `${s.name} (${s.group})`, group: '⭐ Promos',
+      }));
+      extras.sets.forEach(s => promos.splice(1, 0, {
+        id: s.id, name: s.name, logo: null, group: '⭐ Promos',
+        total: extras.cards.filter(x => x.set === s.id).length,
+      }));
+      return [...promos, ...list.filter(s => !s.promo)];
     }
     if (game === 'mtg') {
       const d = await getJSON(`${SCRY}/sets`);
@@ -422,10 +585,7 @@ export function setCards(game, lang, { setId, set }) {
   const p = (async () => {
     if (game === 'pokemon') {
       const s = await pokemonSetCards(lang, setId);
-      return (s?.cards || []).map(c => ({
-        game, apiId: c.id, lang, name: c.name, number: c.localId, set: s.name, setId: s.id,
-        setTotal: s.cardCount?.official, thumb: tcgdexImg(c.image, 'low'),
-      })).sort(byNumber);
+      return [...(s?.cards || [])].sort(byNumber);
     }
     if (game === 'mtg') {
       const out = [];
@@ -456,11 +616,12 @@ async function nameDictionary(game, lang) {
   if (!dictCache[key]) {
     dictCache[key] = (async () => {
       const stored = await db.getMeta(key).catch(() => null);
-      if (stored?.names?.length && Date.now() - stored.t < 14 * 864e5) return stored.names;
+      if (stored?.names?.length && Date.now() - stored.t < 3 * 864e5) return stored.names;
       let names;
       if (game === 'pokemon') {
         const all = await getJSON(`${TCGDEX}/${lang}/cards`);
-        names = [...new Set((all || []).map(c => c.name).filter(Boolean))];
+        const extra = all ? (await loadExtras()).cards.map(x => (lang === 'fr' && x.fr) || x.en) : [];
+        names = [...new Set([...(all || []).map(c => c.name), ...extra].filter(Boolean))];
       } else {
         names = (await getJSON(`${SCRY}/catalog/card-names`))?.data || [];
       }
@@ -490,8 +651,10 @@ export function warmDictionary(game, lang) { nameDictionary(game, lang).catch(()
 export async function correctNames(game, lang, words, setId) {
   let names = null;
   try {
-    if (setId && game === 'pokemon') names = [...new Set(((await pokemonSetCards(lang, setId))?.cards || []).map(c => c.name))];
-    else names = await nameDictionary(game, lang);
+    if (setId && game === 'pokemon') {
+      const s = await pokemonSetCards(lang, setId);
+      names = [...new Set([...(s?.cards || []), ...(s?.others || [])].map(c => c.name))];
+    } else names = await nameDictionary(game, lang);
   } catch { return []; }
   if (!names?.length) return [];
   const idx = dictIndex(names);
