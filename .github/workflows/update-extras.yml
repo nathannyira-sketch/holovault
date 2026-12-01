@@ -1,0 +1,39 @@
+# Met a jour data/extras.json (promos absentes de TCGdex, images et prix) deux fois par semaine.
+name: Mise a jour des promos et des prix
+
+on:
+  schedule:
+    - cron: '30 21 * * 1,4' # lundi et jeudi a 21:30 UTC, apres la mise a jour quotidienne de TCGCSV
+  workflow_dispatch: # lancement manuel depuis l'onglet Actions
+
+permissions:
+  contents: write
+  pages: write
+
+concurrency:
+  group: update-extras
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generer le catalogue
+        shell: pwsh
+        run: ./tools/build-extras.ps1
+
+      - name: Publier
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git add data/extras.json
+          if git diff --cached --quiet; then echo "Aucun changement"; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -q -m "Mise a jour automatique des promos et des prix"
+          git pull -q --rebase
+          git push -q
+          # un push fait par une tache ne reconstruit pas toujours le site : on le demande explicitement
+          gh api --method POST "repos/${{ github.repository }}/pages/builds" --jq .status
