@@ -1,5 +1,5 @@
 import { db } from './db.js';
-import { providers, market, fetchRate, marketLinks, GAMES, listSets, correctNames, warmDictionary, setCards, normNum, setRate, isPromoSet, cardFinishes, ygoKey, ygoVersions, ygoCodeFor, ygoPrice, ygoPricesReady, ygoBogus, YGO_EXT, PLAYABLE } from './api.js';
+import { providers, market, fetchRate, marketLinks, GAMES, listSets, correctNames, warmDictionary, setCards, normNum, setRate, isPromoSet, cardFinishes, reprintsOf, SET_FAMILY, ygoKey, ygoVersions, ygoCodeFor, ygoPrice, ygoPricesReady, ygoBogus, YGO_EXT, PLAYABLE } from './api.js';
 import { identify } from './identify.js';
 import { warmCatalog, loadCatalog, ygoName } from './catalog.js';
 import { RATIO } from './rectify.js';
@@ -703,12 +703,24 @@ function monthDelta(total) {
   return `<div class="worth-d ${d < 0 ? 'down' : 'up'}"><b>${d > 0 ? '+' : ''}${money(d)}</b><span>${t('inDays').replace('{n}', Math.max(1, days))}</span></div>`;
 }
 
-const sortSets = (groups, by = S.settings.setSort || 'recent') => [...groups].sort({
+// La collection classique suit sa série principale
+function withSiblings(list) {
+  const out = [];
+  for (const g of list) {
+    if (out.includes(g)) continue;
+    const sib = SET_FAMILY[g.setId] && list.find(x => x.game === g.game && x.setId === SET_FAMILY[g.setId]);
+    // toujours la série principale d'abord, sa collection classique juste après
+    const pair = sib && !out.includes(sib) ? (isClassic(g) ? [sib, g] : [g, sib]) : [g];
+    out.push(...pair);
+  }
+  return out;
+}
+const sortSets = (groups, by = S.settings.setSort || 'recent') => withSiblings([...groups].sort({
   recent: (a, b) => b.last - a.last,
   value: (a, b) => b.value - a.value,
   progress: (a, b) => (b.pct ?? -1) - (a.pct ?? -1),
   name: (a, b) => a.name.localeCompare(b.name),
-}[by]);
+}[by]));
 
 // Ouvre la page d'une série en retenant où l'on était
 function openSet(key) {
@@ -809,9 +821,24 @@ function renderSets() {
 }
 
 // ---------- PAGE D'UNE SÉRIE
+// Série dont tu n'as encore aucune carte (ouverte depuis sa série sœur) : classeur vide
+async function emptySet(key) {
+  const [game, id] = [key.slice(0, key.indexOf('|')), key.slice(key.indexOf('|') + 1)];
+  if (game !== 'pokemon') return null;
+  const s = (await listSets(game, S.settings.cardLang).catch(() => [])).find(x => x.id === id);
+  return s && {
+    key, game, setId: id, set: s.name.replace(/ \(EN\)$/, ''), name: s.name.replace(/ \(EN\)$/, ''), logo: s.logo, total: s.total || null, lang: S.settings.cardLang,
+    cards: [], value: 0, count: 0, unique: 0, mainOwned: 0, extra: 0, pct: s.total ? 0 : null, last: 0, top: [],
+  };
+}
 function renderSet() {
   const g = groupSets(S.cards.filter(inCollection)).find(x => x.key === S.param);
-  if (!g) { location.replace('#/sets'); return; } // dernière carte supprimée ou lien ancien
+  if (!g) {
+    // aucune carte de cette série : classeur vide (sinon lien ancien ou série disparue)
+    const key = S.param;
+    emptySet(key).then(e => { if (S.route !== 'set' || S.param !== key) return; if (e) renderBinder(view, e); else location.replace('#/sets'); });
+    return;
+  }
   if (g.game !== space()) { const back = S.back; setSpace(g.game); S.back = back; }
   renderBinder(view, g);
   // total ou logo pas encore connu (appli rouverte directement sur cette page)
@@ -835,6 +862,8 @@ function renderBinder(box, g) {
       ${g.pct != null ? `<span class="progress"><i style="width:${g.pct * 100}%"></i></span>` : ''}
       ${g.pct === 1 ? `<span class="set-done">${icon('check')}${t('setComplete')}</span>` : missingCount ? `<span>${missingCount} ${t('missing')}</span>` : ''}
     </div>
+    ${SET_FAMILY[g.setId] && g.game === 'pokemon' ? `<a class="family" id="family" href="#/set/${encodeURIComponent(`pokemon|${SET_FAMILY[g.setId]}`)}">
+      <span>${t(isClassic(g) ? 'familyMain' : 'familyClassic')}</span><b id="family-name">…</b><em id="family-count"></em>${icon('back', 'fwd')}</a>` : ''}
     <div class="set-bar">
       <div class="pick" id="binder-mode">
         ${['owned', 'missing', 'all'].map(m => `<button data-m="${m}" class="${mode === m ? 'on' : ''}">${t('binder_' + m)}</button>`).join('')}
@@ -999,6 +1028,18 @@ function renderBinder(box, g) {
     drawFan();
   };
   $('#set-back', box).onclick = () => { if (S.back) history.back(); else location.hash = '#/sets'; };
+  // série sœur (série principale ↔ collection classique) : nom et progression
+  const fam = $('#family', box);
+  if (fam) {
+    const key = `pokemon|${SET_FAMILY[g.setId]}`;
+    const mine = groupSets(S.cards.filter(inCollection)).find(x => x.key === key);
+    (mine ? Promise.resolve(mine) : emptySet(key)).then(s => {
+      if (!s || !fam.isConnected) return;
+      $('#family-name', fam).textContent = s.name;
+      $('#family-count', fam).textContent = s.total ? `${s.mainOwned} ${t('of')} ${s.total}` : `${s.unique} ${t('cards')}`;
+    });
+    fam.onclick = e => { e.preventDefault(); openSet(key); };
+  }
 }
 
 // Versions existantes de chaque carte d'une série, gardées 7 jours sur l'appareil
@@ -1619,6 +1660,7 @@ function pricierVersion(c, versions) {
 // Remplace la version d'une carte en gardant quantité, état, prix d'achat, notes, photo…
 function swapVersion(c, d) {
   Object.assign(c, {
+    set: d.set || c.set, setId: d.setId || c.setId, setLogo: d.setLogo ?? c.setLogo, printed: d.printed || null,
     apiId: d.apiId, name: d.name, number: d.number, rarity: d.rarity, image: d.image, thumb: d.thumb,
     artist: d.artist, setTotal: d.setTotal ?? c.setTotal, variantsAvailable: d.variantsAvailable,
     pricingRaw: d.pricingRaw, cmShared: !!d.cmShared, priceUpdated: Date.now(), history: [], versionOk: true, versionConfirmed: true,
@@ -1629,6 +1671,34 @@ function swapVersion(c, d) {
   if (f) { setFinish(c, f, d.pricingRaw); c.finishes = lightFinishes(d.finishes); } else Object.assign(c, { variant: key, variantType: null, variantLabel: '' });
   pushHistory(c);
 }
+
+// Originale ou réédition d'une collection classique (même illustration, même numéro imprimé,
+// mais un tampon d'anniversaire et un prix différent) : on demande laquelle c'est.
+const reprintCache = new Map();
+async function reprintChoices(c) {
+  if (c.game !== 'pokemon') return null;
+  const info = await reprintsOf(c.apiId);
+  if (!info) return null;
+  const key = `${c.apiId}|${c.lang}`;
+  if (!reprintCache.has(key)) {
+    reprintCache.set(key, Promise.all(info.ids.map(id => providers.pokemon.getDetails(id, c.lang).catch(() => null)))
+      .then(l => l.filter(Boolean)).catch(e => { reprintCache.delete(key); throw e; }));
+  }
+  const others = await reprintCache.get(key);
+  return others.length ? { kind: info.kind, others } : null;
+}
+function reprintHTML(c, r) {
+  const tile = (x, mine, i) => `<div class="rp ${mine ? 'on' : ''}">
+    <span class="rp-img">${thumbImg(x.thumb || x.image, x.name)}</span>
+    <b>${t(isClassic(x) ? 'reprintLabel' : 'originalLabel')}</b>
+    <span>${esc(x.set || '')}</span><span>n° ${esc(x.printed || `${x.number}${x.setTotal ? '/' + x.setTotal : ''}`)}</span>
+    <strong>${money(nmValue(x))}</strong>
+    ${mine ? `<em>${icon('check')}${t('thisCard')}</em>` : `<button type="button" class="btn ghost" data-rp="${i}">${t('reprintPick')}</button>`}
+  </div>`;
+  return `<section class="reprint"><h3>${t('reprintTitle')}</h3><p>${t(r.kind === 'original' ? 'reprintHintOriginal' : 'reprintHintReprint')}</p>
+    <div class="rp-row">${tile(c, true)}${r.others.map((x, i) => tile(x, false, i)).join('')}</div></section>`;
+}
+const isClassic = x => /^(30th-c|cel25cc)$/.test(x.setId || '');
 
 function versionsHTML(c, versions, { review = false } = {}) {
   if (!versions.length) return '';
@@ -1718,10 +1788,11 @@ async function openAdd(r, { photo, list, finish } = {}) {
         <span class="game-tag inline" style="--g:${GAMES[c.game].color}">${GAMES[c.game].label}</span>
         <h2>${esc(c.name)}</h2>
         <div class="muted">${esc(c.set || '')}</div>
-        <div class="muted small">${c.number ? `#${esc(c.number)}${c.setTotal ? '/' + c.setTotal : ''}` : ''} ${c.rarity ? '· ' + esc(c.rarity) : ''}</div>
+        <div class="muted small">${c.number ? `#${esc(c.number)}${c.setTotal ? '/' + c.setTotal : ''}` : ''}${c.printed ? ` (${t('printedAs')} ${esc(c.printed)})` : ''} ${c.rarity ? '· ' + esc(c.rarity) : ''}</div>
         <div id="owned"></div>
       </div>
     </div>
+    <div id="reprint"></div>
     ${printingHTML(c, true)}
     <div id="finishes"></div>
     <div id="price">${priceHTML(c)}</div>
@@ -1748,6 +1819,23 @@ async function openAdd(r, { photo, list, finish } = {}) {
       drawFinishes(); refreshOwned();
     };
     $('#add-btn', body).onclick = add;
+    // Originale ou réédition d'une collection classique : on demande laquelle
+    reprintChoices(c).then(r => {
+      if (!r || !body.isConnected) return;
+      const box = $('#reprint', body);
+      box.innerHTML = reprintHTML(c, r);
+      box.onclick = e => {
+        const b = e.target.closest('[data-rp]');
+        if (!b) return;
+        const d = r.others[+b.dataset.rp];
+        swapVersion(c, d);
+        c.versionConfirmed = true;
+        finish = null;
+        initFinishes(d);
+        render();
+        body.scrollTo({ top: 0, behavior: 'smooth' });
+      };
+    }).catch(() => {});
     // Autres versions de cette carte dans la série (pour éviter de garder la version la moins chère par erreur)
     otherVersions(c).then(vs => {
       if (!body.isConnected || !vs.length) return;
@@ -1843,11 +1931,12 @@ function openCard(id, { review = false } = {}) {
       ${cardVisual(c, 'lg')}
       <div class="detail-info">
         <h2>${esc(c.name)}</h2>
-        <div class="muted">${[c.set, c.number && `n° ${c.number}${c.setTotal ? '/' + c.setTotal : ''}`, c.rarity].filter(Boolean).map(esc).join(', ')}</div>
+        <div class="muted">${[c.set, c.number && `n° ${c.number}${c.setTotal ? '/' + c.setTotal : ''}${c.printed ? ` (${t('printedAs')} ${c.printed})` : ''}`, c.rarity].filter(Boolean).map(esc).join(', ')}</div>
         ${c.artist ? `<div class="muted small">${t('artist')} : ${esc(c.artist)}</div>` : ''}
         <div class="muted small">${t('addedOn')} ${new Date(c.addedAt).toLocaleDateString(locale())}</div>
       </div>
     </div>
+    <div id="reprint"></div>
     ${c.photo && c.image ? `<details class="my-photo" ${review ? 'open' : ''}><summary>${icon('image')} ${t('myScan')}</summary><img src="${c.photo}" alt=""></details>` : ''}
     ${printingHTML(c)}
     <div id="finishes"></div>
@@ -1960,6 +2049,26 @@ function openCard(id, { review = false } = {}) {
         if (same) { same.qty = (same.qty || 1) + 1; await saveCard(same); } else { pushHistory(x); await saveCard(x); }
         toast(`${icon('check')} <b>${esc(c.name)}</b> ${esc(finishName(f))} ${t(c.list === 'wishlist' ? 'addedWish' : 'added')}`, 'ok');
         refresh();
+      };
+    }).catch(() => {});
+
+    // Originale ou réédition : corriger une carte déjà enregistrée (quantité, état, prix d'achat et notes conservés)
+    reprintChoices(c).then(r => {
+      if (!r || !body.isConnected || !S.cards.includes(c)) return;
+      const box = $('#reprint', body);
+      box.innerHTML = reprintHTML(c, r);
+      box.onclick = async e => {
+        const b = e.target.closest('[data-rp]');
+        if (!b) return;
+        const d = r.others[+b.dataset.rp];
+        swapVersion(c, d);
+        c.versionConfirmed = true;
+        clearVersionFlag(c.uid);
+        versionsCache.delete(`${c.game}|${c.apiId}|${c.lang}`);
+        await saveCard(c); snapshotValue(); dirty = true;
+        toast(`${icon('check')} ${esc(c.set)} · ${money(unitValue(c))}`, 'ok');
+        fill();
+        body.scrollTo({ top: 0, behavior: 'smooth' });
       };
     }).catch(() => {});
 

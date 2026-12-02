@@ -128,6 +128,17 @@ function loadExtras() {
   }
   return extrasPromise;
 }
+// Collections classiques (30 ans, Célébrations) : rééditions qui gardent le numéro de la carte d'origine.
+// Renvoie { kind: 'reprint' | 'original', ids } : l'originale d'une réédition, ou les rééditions d'une originale.
+export async function reprintsOf(apiId) {
+  const cl = (await loadExtras()).classic || {};
+  if (cl[apiId]?.original) return { kind: 'reprint', ids: [cl[apiId].original] };
+  const ids = Object.keys(cl).filter(id => cl[id].original === apiId);
+  return ids.length ? { kind: 'original', ids } : null;
+}
+// Séries vendues ensemble : la série principale et sa collection classique
+export const SET_FAMILY = { '30th': '30th-c', '30th-c': '30th', cel25: 'cel25cc', cel25cc: 'cel25' };
+
 const tcgpImg = (id, big) => (id ? `https://tcgplayer-cdn.tcgplayer.com/product/${id}_${big ? 'in_1000x1000' : '200w'}.jpg` : null);
 const isExtra = id => String(id).startsWith('tcgp-');
 const STAMPED = /staff|pokemon center|stamp|prerelease|exclusive/i;
@@ -429,7 +440,7 @@ const pokemon = {
       rarity: c.rarity, artist: c.illustrator,
       image: tcgdexImg(image, 'high') || tcgpImg(alt, true), thumb: tcgdexImg(image, 'low') || tcgpImg(alt),
       variantsAvailable: c.variants || null, finishes: finishesOf(c),
-      pricingRaw: c.pricing || null,
+      pricingRaw: c.pricing || null, printed: extras.classic?.[c.id]?.printed || null,
     };
   },
 

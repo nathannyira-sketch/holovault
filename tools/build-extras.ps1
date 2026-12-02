@@ -17,7 +17,11 @@ $sources = @(
   @{ set = 'svp';    group = 22872; add = $true;  stamps = $false }
   @{ set = 'swshp';  group = 2545;  add = $true;  stamps = $false }
   @{ set = 'smp';    group = 1861;  add = $false; stamps = $false }
-  @{ set = '30th-c'; group = 24837; add = $false; stamps = $false }
+)
+# Classic collections : reprints that keep the number of the original card (33/181), with an anniversary stamp
+$classics = @(
+  @{ set = '30th-c';  group = 24837 }
+  @{ set = 'cel25cc'; group = 2931 }
 )
 # Sets that do not exist at all in TCGdex
 $newSets = @(
@@ -135,6 +139,39 @@ foreach ($src in $newSets) {
   [void]$sets.Add([ordered]@{ id = $src.set; name = $src.name })
   Write-Host ("{0,-8} products={1}" -f $src.set, $products.Count)
 }
+# ---------- classic collections : images, printed number and original card ----------
+$classic = [ordered]@{}
+$allSets = @(Get-Json "$dex/en/sets" @{})
+$setCards = @{}
+function Get-NameKey([string]$s) { Get-Key (($s -replace [char]0x2606, ' star') -replace '\s+(LV\.?X|Prime|LEGEND)$', '') }
+foreach ($src in $classics) {
+  $en = Get-Json "$dex/en/sets/$($src.set)" @{}
+  $left = New-Object System.Collections.ArrayList
+  foreach ($p in @(Get-Products $src.group)) { [void]$left.Add($p) }
+  $pairs = @()
+  foreach ($c in @($en.cards)) {
+    $k = Get-NameKey $c.name
+    $m = @($left | Where-Object { (Get-NameKey $_.name) -eq $k })
+    if (-not $m.Count) { $m = @($left | Where-Object { $a = Get-NameKey $_.name; $a.StartsWith($k) -or $k.StartsWith($a) }) }
+    # Darkrai & Cresselia LEGEND : top then bottom half, in the order of the printed numbers
+    $p = $m | Sort-Object { [int]((Get-Norm $_.number) -replace '\D', '') } | Select-Object -First 1
+    if ($p) { $left.Remove($p); $pairs += , @($c, $p) } else { Write-Host "classic  no match : $($c.id) $($c.name)" }
+  }
+  foreach ($pair in $pairs) {
+    $c = $pair[0]; $p = $pair[1]
+    $images[$c.id] = $p.id
+    $info = [ordered]@{ printed = "$($p.number)/$($p.total)" }
+    # original card : same printed number in a set of that size, with a name that matches
+    foreach ($s in @($allSets | Where-Object { $_.cardCount.official -eq $p.total -and $_.id -ne $src.set })) {
+      if (-not $setCards.ContainsKey($s.id)) { $setCards[$s.id] = @((Get-Json "$dex/en/sets/$($s.id)" @{}).cards) }
+      $o = $setCards[$s.id] | Where-Object { (Get-Norm $_.localId) -eq (Get-Norm $p.number) -and ((Get-NameKey $_.name).StartsWith((Get-NameKey $c.name).Substring(0, [Math]::Min(4, (Get-NameKey $c.name).Length)))) } | Select-Object -First 1
+      if ($o) { $info.original = $o.id; break }
+    }
+    $classic[$c.id] = $info
+  }
+  Write-Host ("classic  {0} : {1}/{2} matched, {3} originals" -f $src.set, $pairs.Count, @($en.cards).Count, @($pairs | Where-Object { $classic[$_[0].id].original }).Count)
+}
+
 # ---------- new main sets ----------
 $dexSets = @(Get-Json "$dex/en/sets" @{} | Where-Object { $_.id -ne $Simulate })
 $dexByName = @{}; foreach ($s in $dexSets) { $dexByName[(Get-Key $s.name)] = $s.id }
@@ -208,7 +245,7 @@ foreach ($c in $cards) {
 Write-Host "official links : $official"
 
 $sorted = @($cards | Sort-Object { $_.set }, { (Get-Norm $_.number).PadLeft(8, '0') }, { $_.id })
-$data = [ordered]@{ updated = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); sets = @($sets); cards = $sorted; images = $images }
+$data = [ordered]@{ updated = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); sets = @($sets); cards = $sorted; images = $images; classic = $classic }
 New-Item -ItemType Directory -Force (Split-Path $outFile) | Out-Null
 [IO.File]::WriteAllText($outFile, ($data | ConvertTo-Json -Depth 8 -Compress), (New-Object Text.UTF8Encoding $false))
 Write-Host "OK : $($cards.Count) cards, $($images.Count) images, $((Get-Item $outFile).Length) bytes"
