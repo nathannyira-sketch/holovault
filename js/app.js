@@ -120,6 +120,8 @@ function finishName(f) {
 function finClass(c) {
   const type = finType(c), tier = rarityTier(c);
   if (c.variantGroup === 'pattern') return 'foil fin-reverse fin-pattern';
+  // Yu-Gi-Oh! : Super Rare = illustration brillante, Ultra et au-delà = toute la carte ; Magic : selon la finition
+  if (c.game === 'yugioh') return tier === 'epic' || tier === 'legend' ? 'foil fin-full' : tier === 'rare' ? 'foil fin-ygo-art' : '';
   if (c.game !== 'pokemon') return type !== 'normal' || /rare|ultra|secret|mythic|foil|star/i.test(c.rarity || '') ? 'foil fin-full' : '';
   if (type === 'reverse') return 'foil fin-reverse';
   if (tier === 'epic' || tier === 'legend') return 'foil fin-full';
@@ -301,7 +303,7 @@ window.addEventListener('deviceorientation', e => {
 
 function cardVisual(c, cls = '') {
   const src = c.image || c.thumb || c.photo || '';
-  return `<div class="holo-card ${finClass(c)} ${cls}" data-tilt>
+  return `<div class="holo-card ${finClass(c)} ${rk(c)} ${cls}" data-tilt>
     ${src ? `<img src="${esc(src)}" alt="${esc(c.name)}" ${c.photo ? `onerror="this.onerror=null;this.src='${c.photo}'"` : ''}>` : `<div class="ph">${icon('cards')}</div>`}
     <div class="shine"></div><div class="glare"></div>
   </div>`;
@@ -385,7 +387,7 @@ function lastUpdateText() {
 function tileHTML(c) {
   const v = unitValue(c);
   return `<button class="tile" data-uid="${c.uid}">
-    <div class="tile-img ${finClass(c)} tier-${rarityTier(c)}">${thumbImg(c.thumb || c.image || c.photo, c.name)}
+    <div class="tile-img ${finClass(c)} ${rk(c)}">${thumbImg(c.thumb || c.image || c.photo, c.name)}${rarityMark(c)}
       ${(c.qty || 1) > 1 ? `<span class="qty">×${c.qty}</span>` : ''}
       ${c.grade ? `<span class="grade">${esc(c.grade)}</span>` : ''}
       ${finBadge(c)}
@@ -552,12 +554,50 @@ async function enrichSets(groups, onDone) {
   onDone();
 }
 
-const RARITY_TIERS = [
-  ['legend', /secr|hyper|gold|ultime|sp[ée]ciale|special illus|mythic|starlight|ghost|collector|quarter|platinum|shiny|chromatique|ace spec|magnifique/i],
-  ['epic', /ultra|double|illus|full art|vmax|vstar|\bgx\b|\bex\b|\bv\b|prism|super rare|ultimate|amazing|radieu|radiant/i],
-  ['rare', /rare|holo/i],
+// ---------- rareté : une échelle de 0 à 5 commune aux deux jeux, et le symbole imprimé sur la carte
+// 0 commune · 1 peu commune / Rare · 2 rare holo / Super · 3 double rare, V / Ultra · 4 ultra, illustration / Secret · 5 spéciale, hyper / Quarter Century
+const PKM_RANKS = [
+  [5, /sp[ée]ciale|special illus|hyper|trois [ée]toiles|three star|couronne|crown/i],
+  [4, /^ultra rare$|illustration rare|full art|une [ée]toile|one star|deux [ée]toiles|two star|chromatique|shiny ultra|^(un|deux) chromatiques?$|^(one|two) shiny$|secret|noir blanc|black white|pikachu rare/i],
+  [3, /double|ultra|holo rare v|vmax|vstar|radi|magnifique|amazing|ace spec|quatre diamants|four diamond|mega attack|l[ée]gende|legend|futuristic|high-tech|shiny|lv\.?x|prime|rgb/i],
+  [2, /rare|holo|trois diamants|three diamond/i],
+  [1, /peu commune|uncommon|deux diamants|two diamond/i],
+  [0, /commune|common|un diamant|one diamond/i],
 ];
-const rarityTier = c => (RARITY_TIERS.find(([, re]) => re.test(c.rarity || '')) || [''])[0];
+const YGO_RANKS = [
+  [5, /quarter century|starlight|^ghost rare$|grand master|10000|ultra secret/i],
+  [4, /secret|collector|platinum|ghost/i],
+  [3, /ultra|ultimate|gold|mosaic|shatterfoil|starfoil|premium/i],
+  [2, /super|parallel/i],
+  [1, /^rare$/i],
+  [0, /common|short print/i],
+];
+const YGO_ABBR = {
+  'common': 'C', 'short print': 'SP', 'rare': 'R', 'super rare': 'SR', 'ultra rare': 'UR', 'ultimate rare': 'UtR', 'secret rare': 'ScR',
+  'starlight rare': 'StR', 'ghost rare': 'GR', 'grand master rare': 'GMR', 'quarter century secret rare': 'QCSR', 'collector\'s rare': 'CR',
+  'platinum secret rare': 'PlSR', 'prismatic secret rare': 'PScR', 'gold rare': 'GUR', 'premium gold rare': 'PGR', 'ultra rare (extended art)': 'UR·EA',
+};
+const PKM_MARKS = ['●', '◆', '★', '★★', '★', '★★★'];
+const rarityCache = new Map();
+function rarityInfo(c) {
+  const r = String(c?.rarity || ''), key = `${c?.game}|${r}`;
+  if (!rarityCache.has(key)) {
+    const ygo = c?.game === 'yugioh', found = (ygo ? YGO_RANKS : PKM_RANKS).find(([, re]) => re.test(r));
+    const rank = found ? found[0] : -1; // -1 : rareté inconnue (promo, sans rareté…)
+    const abbr = YGO_ABBR[r.toLowerCase()] || r.replace(/\(.*?\)/g, '').split(/\s+/).filter(Boolean).map(w => w[0]).join('').toUpperCase();
+    rarityCache.set(key, { rank, mark: rank < 0 || !r ? '' : ygo ? abbr : PKM_MARKS[rank] });
+  }
+  return rarityCache.get(key);
+}
+const rarityRank = c => rarityInfo(c).rank;
+// Classes d'un visuel de carte : liseré et lueur à partir du rang 3
+const rk = c => (rarityRank(c) >= 3 ? `rk rk${rarityRank(c)}` : '');
+// Symbole de rareté (◆, ★★, UR…) posé sur l'image, à partir du rang 1
+const rarityMark = c => { const i = rarityInfo(c); return i.rank >= 1 && i.mark ? `<span class="rk-mark rk-m${i.rank}" title="${esc(c.rarity)}">${esc(i.mark)}</span>` : ''; };
+// Rareté en toutes lettres, précédée de son symbole
+const rarityText = c => { const i = rarityInfo(c); return c?.rarity ? `${i.rank >= 0 && i.mark ? `<span class="rk-t rk-m${i.rank}">${esc(i.mark)}</span> ` : ''}${esc(c.rarity)}` : ''; };
+// compatibilité : reflet sur toute la carte à partir du rang 3
+const rarityTier = c => (rarityRank(c) >= 5 ? 'legend' : rarityRank(c) >= 3 ? 'epic' : rarityRank(c) >= 2 ? 'rare' : '');
 
 
 function countUp(el, to) {
@@ -586,8 +626,9 @@ const bigSrc = (image, thumb) => image || String(thumb || '').replace('/low.webp
 
 function pileHTML(g, messy = true) {
   const [a, b, c] = g.top;
+  if (!a) return `<span class="pile"><span class="pile-img top"></span></span><span class="pile-name">${esc(g.name)}</span>`;
   const under = (x, deg) => (messy && x ? `<span class="pile-under" style="--a:${deg}deg"><span class="pile-img">${thumbImg(cardSrc(x))}</span></span>` : '');
-  return `<span class="pile" style="--stack:${stackShadow(1.3 * Math.sqrt(Math.max(0, g.count - 1)))}">${under(b, -7)}${under(c, 6)}<span class="pile-img top">${thumbImg(cardSrc(a), a.name)}</span></span>
+  return `<span class="pile" style="--stack:${stackShadow(1.3 * Math.sqrt(Math.max(0, g.count - 1)))}">${under(b, -7)}${under(c, 6)}<span class="pile-img top ${rk(a)}">${thumbImg(cardSrc(a), a.name)}${rarityMark(a)}</span></span>
     <span class="pile-name">${esc(g.name)}</span>
     <span class="progress"><i style="width:${(g.pct ?? 0) * 100}%"></i></span>
     <span class="pile-meta">${g.pct === 1 ? `${icon('check')}${t('completeBadge')}` : g.total ? `${g.mainOwned} ${t('of')} ${g.total}` : `${g.unique} ${t('cards')}`}</span>`;
@@ -607,7 +648,7 @@ function makeFan(el, items, { start = 0, onFocus, onTap }) {
       let x = els.get(i);
       if (!x) {
         x = document.createElement('div');
-        x.className = `fan-c ${items[i].missing ? 'missing' : ''}`;
+        x.className = `fan-c ${items[i].missing ? 'missing' : ''} ${items[i].c ? rk(items[i].c) : ''}`;
         x.dataset.k = i;
         x.innerHTML = `<div class="ph"></div>${items[i].thumb ? `<img src="${esc(items[i].thumb)}" alt="" decoding="async" draggable="false" onerror="this.remove()">` : ''}<span class="fan-dim"></span>`;
         el.append(x); els.set(i, x);
@@ -678,8 +719,11 @@ function makeFan(el, items, { start = 0, onFocus, onTap }) {
 }
 const fanItem = c => ({ c, uid: c.uid, thumb: cardSrc(c), hi: bigSrc(c.image, c.thumb || c.photo), name: c.name });
 function captionHTML(c, qty = c.qty || 1, versions = '') {
+  // Yu-Gi-Oh! : la version est déjà la rareté
+  const fin = c.game === 'pokemon' && finishName(c);
   return `<div><b>${esc(c.name)}</b><span>${versions ? esc(versions)
-    : `${[c.set, c.number && `n° ${c.number}`, c.game !== 'mtg' && finishName(c)].filter(Boolean).map(esc).join(', ')}${qty > 1 ? `, ×${qty}` : ''}`}</span></div>
+    : `${[c.set, c.number && `n° ${c.number}`, fin].filter(Boolean).map(esc).join(', ')}${qty > 1 ? `, ×${qty}` : ''}`}</span>
+    ${c.rarity && !versions ? `<span class="cap-rk">${rarityText(c)}</span>` : ''}</div>
     <div class="cap-price"><strong>${money(unitValue(c))}</strong>${trendBadge(trendOf(c))}</div>`;
 }
 
@@ -895,7 +939,7 @@ function renderBinder(box, g) {
     const tag = g.game !== 'pokemon' ? '' : master() ? slotBadge(c)
       : `<span class="fin-dots">${kinds.map(x => `<i class="fin-swatch fin-${finType(x)} ${x.variantLabel ? 'pattern' : ''}" title="${esc(finishName(x))}"></i>`).join('')}</span>`;
     return `<button class="slot owned tier-${rarityTier(c)}" data-uid="${c.uid}" data-q="${qty}" ${i != null ? `data-r="${i}"` : ''}>
-      <div class="slot-img ${finClass(c)}" ${qty > 1 ? `style="--stack:${copiesShadow(qty)}"` : ''}>${img(c.thumb || c.image || fallbackThumb || c.photo, c.name)}${qty > 1 ? `<span class="qty">×${qty}</span>` : ''}${tag}</div>
+      <div class="slot-img ${finClass(c)} ${rk(c)}" ${qty > 1 ? `style="--stack:${copiesShadow(qty)}"` : ''}>${img(c.thumb || c.image || fallbackThumb || c.photo, c.name)}${qty > 1 ? `<span class="qty">×${qty}</span>` : ''}${tag}${rarityMark(c)}</div>
       <span class="slot-num">#${esc(c.number || '?')}</span><span class="slot-price">${money(unitValue(c))}</span>${ygoLine(cards, all?.[i]?.versions)}
     </button>`;
   };
@@ -1691,7 +1735,7 @@ async function reprintChoices(c) {
 }
 function reprintHTML(c, r) {
   const tile = (x, mine, i) => `<div class="rp ${mine ? 'on' : ''}">
-    <span class="rp-img">${thumbImg(x.thumb || x.image, x.name)}</span>
+    <span class="rp-img ${rk(x)}">${thumbImg(x.thumb || x.image, x.name)}${rarityMark(x)}</span>
     <b>${t(x.apiId === r.original ? 'originalLabel' : 'reprintLabel')}${r.years[x.setId] ? ` ${r.years[x.setId]}` : ''}</b>
     <span>${esc(x.set || '')}</span><span>n° ${esc(x.printed || `${x.number}${x.setTotal ? '/' + x.setTotal : ''}`)}</span>
     <strong>${money(nmValue(x))}</strong>
@@ -1732,7 +1776,7 @@ function finishRows(c, finishes, base, { counts, current } = {}) {
     const name = esc(finishName(f));
     const ygo = c.game === 'yugioh';
     return `<div class="ver ${all ? '' : 'none'} ${f.key === (counts ? finKey(c) : current) ? 'on' : ''} ${ygo ? 'ygo' : ''}" data-fin="${esc(f.key)}" style="--stack:${copiesShadow(all)}">
-      <button type="button" class="ver-top"><span class="ver-img ${finClass(setFinish({ ...c }, f, base))}">${thumbImg(cardSrc(c))}</span>
+      <button type="button" class="ver-top"><span class="ver-img ${finClass(setFinish({ ...c }, f, base))} ${ygo ? rk({ ...c, rarity: f.rarity }) : ''}">${thumbImg(cardSrc(c))}${ygo ? rarityMark({ ...c, rarity: f.rarity }) : ''}</span>
         <b>${ygo ? esc(f.rarity || '—') : f.group === 'pattern' ? esc(f.label) : name}</b><span>${ygo && !f.tcg && finishes.length > 1 ? '—' : money(finishValue(c, f, base))}</span>${ygo ? `<span>${esc(f.code)}</span>` : ''}${counts && n ? `<em>${t('inCollection')} ×${n}</em>` : ''}</button>
       <div class="stepper sm"><button type="button" data-d="-1" aria-label="${t('removeOne')} ${name}" ${k ? '' : 'disabled'}>${icon('minus')}</button><output>${k}</output><button type="button" data-d="1" aria-label="${t('addOne')} ${name}">${icon('plus')}</button></div>
     </div>`;
@@ -1790,7 +1834,8 @@ async function openAdd(r, { photo, list, finish } = {}) {
         <span class="game-tag inline" style="--g:${GAMES[c.game].color}">${GAMES[c.game].label}</span>
         <h2>${esc(c.name)}</h2>
         <div class="muted">${esc(c.set || '')}</div>
-        <div class="muted small">${c.number ? `#${esc(c.number)}${c.setTotal ? '/' + c.setTotal : ''}` : ''}${c.printed ? ` (${t('printedAs')} ${esc(c.printed)})` : ''} ${c.rarity ? '· ' + esc(c.rarity) : ''}</div>
+        <div class="muted small">${c.number ? `#${esc(c.number)}${c.setTotal ? '/' + c.setTotal : ''}` : ''}${c.printed ? ` (${t('printedAs')} ${esc(c.printed)})` : ''}</div>
+        ${c.rarity ? `<div class="detail-rk">${rarityText(c)}</div>` : ''}
         <div id="owned"></div>
       </div>
     </div>
@@ -1933,7 +1978,8 @@ function openCard(id, { review = false } = {}) {
       ${cardVisual(c, 'lg')}
       <div class="detail-info">
         <h2>${esc(c.name)}</h2>
-        <div class="muted">${[c.set, c.number && `n° ${c.number}${c.setTotal ? '/' + c.setTotal : ''}${c.printed ? ` (${t('printedAs')} ${c.printed})` : ''}`, c.rarity].filter(Boolean).map(esc).join(', ')}</div>
+        <div class="muted">${[c.set, c.number && `n° ${c.number}${c.setTotal ? '/' + c.setTotal : ''}${c.printed ? ` (${t('printedAs')} ${c.printed})` : ''}`].filter(Boolean).map(esc).join(', ')}</div>
+        ${c.rarity ? `<div class="detail-rk">${rarityText(c)}</div>` : ''}
         ${c.artist ? `<div class="muted small">${t('artist')} : ${esc(c.artist)}</div>` : ''}
         <div class="muted small">${t('addedOn')} ${new Date(c.addedAt).toLocaleDateString(locale())}</div>
       </div>

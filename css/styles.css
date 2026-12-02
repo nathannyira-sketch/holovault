@@ -252,9 +252,41 @@ body.refreshing #refresh { opacity: 0.5; pointer-events: none; }
 .slot.missing .ph { display: none; }
 .slot-add { position: absolute; right: 6px; bottom: 6px; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; background: var(--accent); color: var(--on-accent); font-size: 20px; font-weight: 600; line-height: 1; }
 
-/* ---------- liseré selon la rareté ---------- */
-.tier-epic.tile-img, .tier-epic .slot-img { outline: 1px solid rgba(242, 240, 235, 0.55); }
-.tier-legend.tile-img, .tier-legend .slot-img { outline: 1.5px solid var(--accent); }
+/* ---------- rareté : liseré, lueur et symbole (rien d'animé : fluide sur téléphone) ---------- */
+/* Yu-Gi-Oh! Super Rare : seule l'illustration brille */
+.fin-ygo-art::after, .holo-card.fin-ygo-art .shine { clip-path: inset(18% 12% 32% 12%); }
+.fin-ygo-art::after { opacity: 0.36 !important; }
+.rk::before {
+  content: ''; position: absolute; inset: 0; z-index: 2; pointer-events: none; border-radius: inherit; padding: 1.5px;
+  background: var(--rk-frame); -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+/* 3 : argent */
+.rk3 { --rk-frame: linear-gradient(160deg, #f4f3ef, #9a9b9f 45%, #e6e6e3 70%, #8d8e92); }
+/* 4 : nacre irisée */
+.rk4 { --rk-frame: linear-gradient(135deg, #ffd5c2, #fff1ad 22%, #c4f2d9 44%, #ffffff 55%, #bfe3ff 72%, #ffd5c2); }
+/* 5 : or, avec une lueur */
+.rk5 { --rk-frame: linear-gradient(140deg, #fff0c0, #c99a45 30%, #ffe9a8 52%, #9c7330 78%, #f6dc94); }
+.rk5::before { padding: 2px; }
+.tile-img.rk5, .slot-img.rk5, .pile-img.rk5, .fan-c.rk5, .holo-card.rk5, .ver-img.rk5, .rp-img.rk5 { box-shadow: 0 0 0 1px rgba(217, 181, 108, 0.35), 0 0 18px rgba(217, 181, 108, 0.32), var(--stack, 0 10px 22px rgba(0, 0, 0, 0.45)); }
+.pile-img.top.rk5 { box-shadow: 0 0 18px rgba(217, 181, 108, 0.32), var(--stack); }
+.holo-card.rk::before { padding: 2.5px; }
+/* symbole de rareté */
+.rk-mark {
+  position: absolute; z-index: 3; left: 5px; top: 5px; min-width: 22px; padding: 1px 6px; border-radius: 6px; text-align: center;
+  font-size: 12px; font-weight: 700; line-height: 1.5; letter-spacing: 0.02em; background: rgba(12, 12, 13, 0.86); color: #c9c7c1; pointer-events: none;
+}
+.slot-img .rk-mark, .ver-img .rk-mark, .rp-img .rk-mark { font-size: 11px; padding: 0 5px; left: 4px; top: 4px; }
+.rk-m2 { color: #f2f0eb; }
+.rk-m3 { color: #dfe2e8; }
+.rk-m4 { color: #bfe9ff; background: linear-gradient(135deg, rgba(40, 32, 28, 0.92), rgba(18, 28, 34, 0.92)); }
+.rk-m5 { color: #191204; background: linear-gradient(140deg, #f6dc94, #c99a45 60%, #f0d48a); }
+.tile-img .grade { top: 34px; }
+.rk-t { display: inline-block; min-width: 1.4em; font-weight: 700; }
+.rk-t.rk-m4, .rk-t.rk-m5 { padding: 0 5px; border-radius: 5px; }
+.rk-t.rk-m5 { color: #191204; }
+.cap-rk, .detail-rk { display: block; font-size: 14.5px; color: var(--muted); }
+.detail-rk { margin-top: 2px; }
 .tile { animation-delay: calc(var(--i, 0) * 25ms); }
 .confetti { position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: 90; pointer-events: none; }
 
