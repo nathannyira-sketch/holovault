@@ -112,13 +112,14 @@ def main():
     parent = {}
 
     def find(x):
-        while parent.get(x, x) != x:
-            parent[x] = parent.get(parent[x], parent[x])
+        parent.setdefault(x, x)
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
             x = parent[x]
         return x
 
     def union(a, b):
-        ra, rb = find(a), find(b)
+        ra, rb = find(a), find(b)           # enregistre aussi les deux cartes
         if ra != rb:
             parent[rb] = ra
 
