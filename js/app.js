@@ -1678,25 +1678,27 @@ const reprintCache = new Map();
 async function reprintChoices(c) {
   if (c.game !== 'pokemon') return null;
   const info = await reprintsOf(c.apiId);
-  if (!info) return null;
+  if (!info) return null; // jamais rééditée : pas de question
   const key = `${c.apiId}|${c.lang}`;
   if (!reprintCache.has(key)) {
-    reprintCache.set(key, Promise.all(info.ids.map(id => providers.pokemon.getDetails(id, c.lang).catch(() => null)))
+    // au plus 8 autres versions, l'originale toujours comprise
+    const ids = [...new Set([info.original, ...info.ids].filter(id => id !== c.apiId))].slice(0, 8);
+    reprintCache.set(key, Promise.all(ids.map(id => providers.pokemon.getDetails(id, c.lang).catch(() => null)))
       .then(l => l.filter(Boolean)).catch(e => { reprintCache.delete(key); throw e; }));
   }
   const others = await reprintCache.get(key);
-  return others.length ? { kind: info.kind, others } : null;
+  return others.length ? { original: info.original, years: info.years, others, kind: c.apiId === info.original ? 'original' : 'reprint' } : null;
 }
 function reprintHTML(c, r) {
   const tile = (x, mine, i) => `<div class="rp ${mine ? 'on' : ''}">
     <span class="rp-img">${thumbImg(x.thumb || x.image, x.name)}</span>
-    <b>${t(isClassic(x) ? 'reprintLabel' : 'originalLabel')}</b>
+    <b>${t(x.apiId === r.original ? 'originalLabel' : 'reprintLabel')}${r.years[x.setId] ? ` ${r.years[x.setId]}` : ''}</b>
     <span>${esc(x.set || '')}</span><span>n° ${esc(x.printed || `${x.number}${x.setTotal ? '/' + x.setTotal : ''}`)}</span>
     <strong>${money(nmValue(x))}</strong>
     ${mine ? `<em>${icon('check')}${t('thisCard')}</em>` : `<button type="button" class="btn ghost" data-rp="${i}">${t('reprintPick')}</button>`}
   </div>`;
   return `<section class="reprint"><h3>${t('reprintTitle')}</h3><p>${t(r.kind === 'original' ? 'reprintHintOriginal' : 'reprintHintReprint')}</p>
-    <div class="rp-row">${tile(c, true)}${r.others.map((x, i) => tile(x, false, i)).join('')}</div></section>`;
+    <div class="rp-row ${r.others.length > 1 ? 'many' : ''}">${tile(c, true)}${r.others.map((x, i) => tile(x, false, i)).join('')}</div></section>`;
 }
 const isClassic = x => /^(30th-c|cel25cc)$/.test(x.setId || '');
 

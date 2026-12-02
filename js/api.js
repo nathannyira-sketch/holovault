@@ -3,7 +3,7 @@
 //  - Magic   : Scryfall (prix Cardmarket € et TCGplayer $)
 //  - Yu-Gi-Oh: YGOPRODeck (prix Cardmarket € et TCGplayer $)
 import { db } from './db.js';
-import { loadCatalog, loadYgoPrices, parseYgoCode, sameYgoCode, ygoByCode, searchYgoNames, ygoName } from './catalog.js';
+import { loadCatalog, loadYgoPrices, loadReprints, parseYgoCode, sameYgoCode, ygoByCode, searchYgoNames, ygoName } from './catalog.js';
 
 const TCGDEX = 'https://api.tcgdex.net/v2';
 const SCRY = 'https://api.scryfall.com';
@@ -128,13 +128,19 @@ function loadExtras() {
   }
   return extrasPromise;
 }
-// Collections classiques (30 ans, Célébrations) : rééditions qui gardent le numéro de la carte d'origine.
-// Renvoie { kind: 'reprint' | 'original', ids } : l'originale d'une réédition, ou les rééditions d'une originale.
+// Rééditions : même illustration parue dans plusieurs séries (promos, collections classiques…).
+// Renvoie { original, ids, years } — ids : les autres cartes du groupe — ou null si la carte n'a jamais été rééditée.
 export async function reprintsOf(apiId) {
-  const cl = (await loadExtras()).classic || {};
-  if (cl[apiId]?.original) return { kind: 'reprint', ids: [cl[apiId].original] };
-  const ids = Object.keys(cl).filter(id => cl[id].original === apiId);
-  return ids.length ? { kind: 'original', ids } : null;
+  const r = await loadReprints().catch(() => null);
+  let group = r?.byId.get(apiId);
+  if (!group) {
+    // liste pas encore disponible : collections classiques seulement
+    const cl = (await loadExtras()).classic || {};
+    const orig = cl[apiId]?.original || (Object.values(cl).some(v => v.original === apiId) ? apiId : null);
+    if (orig) group = [orig, ...Object.keys(cl).filter(id => cl[id].original === orig)];
+  }
+  if (!group || group.length < 2) return null;
+  return { original: group[0], ids: group.filter(id => id !== apiId), years: r?.years || {} };
 }
 // Séries vendues ensemble : la série principale et sa collection classique
 export const SET_FAMILY = { '30th': '30th-c', '30th-c': '30th', cel25: 'cel25cc', cel25cc: 'cel25' };

@@ -34,6 +34,24 @@ export const SPEC = {
   yugioh: { zone: [0.125, 0.188, 0.75, 0.508], luma: [12, 12], chroma: [6, 6] },
 };
 
+// Rééditions Pokémon (tools/build_reprints.py) : groupes de cartes à la même illustration
+let reprintPromise = null;
+export function loadReprints() {
+  if (!reprintPromise) {
+    reprintPromise = (async () => {
+      const v = (await loadMeta()).reprints;
+      if (!v) return null;
+      const r = await fetch(`${url('index-reprints.json')}?v=${v}`);
+      if (!r.ok) throw new Error('reprints');
+      const d = await r.json();
+      const byId = new Map();
+      for (const g of d.groups) for (const id of g) byId.set(id, g);
+      return { byId, years: d.years };
+    })().catch(e => { reprintPromise = null; throw e; });
+  }
+  return reprintPromise;
+}
+
 // Prix TCGplayer de chaque version Yu-Gi-Oh! (tools/build_ygo_prices.py), gardés jusqu'à la mise à jour suivante
 let ygoPricePromise = null;
 export function loadYgoPrices() {
