@@ -127,11 +127,12 @@ def main():
     for s, i, j in cand:
         a, b = rows[i][0], rows[j][0]
         da, db = cache.get(a), cache.get(b)
-        if da and db:
-            if not da[0] or da[0] != db[0]:
+        if da and db and da[0] and db[0]:
+            if da[0] != db[0]:
                 continue
             if da[1] == 'Pokemon':
-                ok = da[2] == db[2] and s >= POKEMON
+                # attaques identiques, ou image quasi identique (une meme attaque peut etre nommee autrement d'une fiche a l'autre)
+                ok = s >= POKEMON and da[2] == db[2] or s >= BLIND
                 reason = 'pokemon'
             else:
                 ok = s >= TEXTUAL
