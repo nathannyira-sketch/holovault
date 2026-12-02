@@ -75,7 +75,8 @@ def main():
 
     groups = collections.defaultdict(list)
     for i, r in enumerate(rows):
-        if has[i]:
+        # Energies : reimprimees a l'identique dans presque toutes les series (et versions dorees trop proches)
+        if has[i] and not fold(r[1]).endswith('energy'):
             groups[fold(r[1])].append(i)
     cand = []
     for idx in groups.values():
