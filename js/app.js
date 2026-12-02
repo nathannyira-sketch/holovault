@@ -1015,9 +1015,12 @@ function renderBinder(box, g) {
         if (range) range.value = k;
         const cap = $('.cap', wrap);
         cap.innerHTML = it.c ? captionHTML(it.c, it.qty, it.vers)
-          : `<div><b>${esc(it.name)}</b><span>${[`n° ${it.r.number}`, it.finName, !it.r.versions && it.r.rarity].filter(Boolean).map(esc).join(', ')}</span></div><button class="btn primary">${t('addShort')}</button>`;
-        const b = $('.btn', cap);
+          : `<div><b>${esc(it.name)}</b><span>${[`n° ${it.r.number}`, it.finName, !it.r.versions && it.r.rarity].filter(Boolean).map(esc).join(', ')}</span></div>
+            <div class="cap-acts"><button class="btn ghost wish-quick ${inWishlist(it.r) ? 'on' : ''}" aria-label="${t('addWish')}">${icon('heart')}</button><button class="btn primary">${t('addShort')}</button></div>`;
+        const b = $('.btn.primary', cap);
         if (b) b.onclick = () => tap(it);
+        const h = $('.wish-quick', cap);
+        if (h) h.onclick = () => quickWish(it.r, it.fin, h);
       },
     });
     if (range) range.oninput = () => fan.go(+range.value);
@@ -1579,10 +1582,7 @@ function fieldsHTML(c, { isNew } = {}) {
       <div><label>${t('purchasePrice')} (${S.settings.currency})</label><input class="input" type="number" inputmode="decimal" step="0.01" min="0" data-field="purchase" value="${c.purchase ?? ''}" placeholder="0,00"></div>
       <div><label>${t('grade')}</label><input class="input" data-field="grade" value="${esc(c.grade || '')}" placeholder="PSA 10"></div>
     </div>
-    ${isNew ? `<div class="field">
-      <label>${t('addTo')}</label>
-      <div class="seg small" data-field="list"><button type="button" data-v="collection" class="${c.list !== 'wishlist' ? 'on' : ''}">${t('tab_collection')}</button><button type="button" data-v="wishlist" class="${c.list === 'wishlist' ? 'on' : ''}">${t('tab_wishlist')}</button></div>
-    </div>` : `
+    ${isNew ? '' : `
     <div class="field two">
       <div><label>${t('customValue')} (${S.settings.currency})</label><input class="input" type="number" inputmode="decimal" step="0.01" min="0" data-field="customValue" value="${c.customValue != null && c.customValue !== '' ? +convert(+c.customValue, c.customCur || 'EUR', S.settings.currency).toFixed(2) : ''}" placeholder="${t('auto')}"></div>
       <div><label>${t('cardLanguage')}</label><select class="input" data-field="lang">${['fr', 'en', 'jp', 'de', 'es', 'it'].map(l => `<option ${c.lang === l ? 'selected' : ''} value="${l}">${l.toUpperCase()}</option>`).join('')}</select></div>
@@ -1789,9 +1789,23 @@ function versionsHTML(c, versions, { review = false, counts = null } = {}) {
     ${best && !c.versionOk && review ? `<button type="button" class="btn ghost block" data-confirm>${icon('check')}${t('keepThisVersion')}</button>` : ''}
   </section>`;
 }
+// Envies en un geste depuis une série : la carte (dans sa version par défaut) part directement dans les envies
+const inWishlist = r => S.cards.some(x => x.game === r.game && x.apiId === r.apiId && x.list === 'wishlist');
+async function quickWish(r, finish, btn) {
+  if (inWishlist(r)) return toast(`${icon('heart')} ${t('alreadyWished')}`);
+  btn.disabled = true;
+  try {
+    const d = await providers[r.game].getDetails(r.apiId, r.lang || S.settings.cardLang, r.extra);
+    await addVersionCopy(d, 1, { list: 'wishlist', finish });
+    btn.classList.add('on');
+    navigator.vibrate?.(12);
+    toast(`${icon('heart')} <b>${esc(d.name)}</b> ${t('addedWish')}`, 'ok');
+  } catch { toast(t('networkError'), 'warn'); }
+  btn.disabled = false;
+}
 // Ajoute n exemplaires d'une autre version (fiche complète d), dans sa finition par défaut
-async function addVersionCopy(d, n, { list = 'collection', condition = 'NM' } = {}) {
-  const x = { uid: newId(), ...d, qty: n, condition, list, purchase: null, addedAt: Date.now(), photo: null, history: [], variant: defaultVariant(d) };
+async function addVersionCopy(d, n, { list = 'collection', condition = 'NM', finish } = {}) {
+  const x = { uid: newId(), ...d, qty: n, condition, list, purchase: null, addedAt: Date.now(), photo: null, history: [], variant: d.finishes?.some(f => f.key === finish) ? finish : defaultVariant(d) };
   delete x.value; delete x.official; delete x.fallback;
   const f = d.finishes?.find(y => y.key === x.variant) || d.finishes?.[0];
   if (f && d.game === 'pokemon') { setFinish(x, f, d.pricingRaw); x.finishes = lightFinishes(d.finishes); }
@@ -1883,7 +1897,10 @@ async function openAdd(r, { photo, list, finish } = {}) {
     <div id="price">${priceHTML(c)}</div>
     <div id="versions"></div>
     ${fieldsHTML(c, { isNew: true })}
-    <div class="sticky-actions"><button class="btn primary block" id="add-btn">${icon('plus')}<span>${t('add')}</span></button></div>`;
+    <div class="sticky-actions add-row">
+      <button class="btn ghost other-list" id="other-btn" type="button">${icon(c.list === 'wishlist' ? 'cards' : 'heart')}<span>${t(c.list === 'wishlist' ? 'tab_collection' : 'tab_wishlist')}</span></button>
+      <button class="btn primary block" id="add-btn">${icon('plus')}<span>${t('add')}</span></button>
+    </div>`;
     bindTilt(body);
     refreshOwned();
     bindFields(body, c, (_, field) => {
@@ -1904,6 +1921,8 @@ async function openAdd(r, { photo, list, finish } = {}) {
       drawFinishes(); refreshOwned();
     };
     $('#add-btn', body).onclick = add;
+    // l'autre liste en un geste : « Envies » depuis la collection (ou « Collection » depuis les envies)
+    $('#other-btn', body).onclick = () => { c.list = c.list === 'wishlist' ? 'collection' : 'wishlist'; add(); };
     // Originale ou réédition d'une collection classique : on demande laquelle
     reprintChoices(c).then(r => {
       if (!r || !body.isConnected) return;
@@ -1967,6 +1986,7 @@ async function openAdd(r, { photo, list, finish } = {}) {
       const n = (finishes ? sum([...counts.values()], x => x) : c.qty || 1) + altN, btn = $('#add-btn', body);
       const total = (finishes ? sum(finishes, f => (counts.get(f.key) || 0) * (finishValue(c, f, base) || 0)) : (c.qty || 1) * (unitValue(c) || 0)) + altTotal;
       btn.disabled = !n;
+      const other = $('#other-btn', body); if (other) other.disabled = !n;
       $('span', btn).textContent = !n ? t('chooseFinish') : `${t(c.list === 'wishlist' ? 'addWish' : 'add')}${n > 1 ? ` (${n})` : ''} · ${money(total)}`;
       return;
     }

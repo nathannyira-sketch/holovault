@@ -239,6 +239,16 @@ body.refreshing #refresh { opacity: 0.5; pointer-events: none; }
 .family em { font-style: normal; font-size: 14.5px; color: var(--muted); }
 .family .fwd { transform: rotate(180deg); color: var(--accent); }
 .more-sentinel { height: 1px; }
+/* ajout : collection ou envies, sans descendre */
+.add-row { display: flex; gap: 8px; }
+.add-row .btn.primary { flex: 1; min-width: 0; }
+.add-row .btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.other-list { flex: none; padding: 0 14px; background: var(--surface2); border: 0; }
+.other-list .ic { color: var(--accent); }
+@media (max-width: 359px) { .other-list span { display: none; } }
+.cap-acts { display: flex; gap: 8px; flex: none; }
+.wish-quick { width: 48px; padding: 0; background: var(--surface2); border: 0; }
+.wish-quick.on .ic { color: var(--accent); fill: var(--accent); }
 .binder.ygo .slot { row-gap: 3px; }
 .binder.ygo .slot-img { margin-bottom: 8px; }
 .binder.ygo .slot-num, .binder.ygo .slot-price { grid-column: 1 / -1; white-space: nowrap; }
