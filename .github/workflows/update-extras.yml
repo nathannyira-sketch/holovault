@@ -38,6 +38,13 @@ jobs:
           /tmp/venv/bin/pip install -q pillow numpy
           /tmp/venv/bin/python tools/build_index.py
 
+      - name: Reperer les reeditions Pokemon
+        # facultatif : en cas de panne, la liste precedente reste en place
+        continue-on-error: true
+        run: |
+          test -x /tmp/venv/bin/python || (python3 -m venv /tmp/venv && /tmp/venv/bin/pip install -q numpy)
+          /tmp/venv/bin/python tools/build_reprints.py
+
       - name: Publier
         env:
           GH_TOKEN: ${{ github.token }}
