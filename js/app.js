@@ -1746,20 +1746,37 @@ function reprintHTML(c, r) {
 }
 const isClassic = x => /^(30th-c|cel25cc)$/.test(x.setId || '');
 
-function versionsHTML(c, versions, { review = false } = {}) {
+// Autres versions de la carte dans la série (autre numéro : illustration rare, gold…), en piles comme les raretés Yu-Gi-Oh! :
+// le compteur ajoute la version comme une carte à part. counts : quantités à ajouter (nouvelle carte).
+const altOwned = (c, d) => sum(S.cards.filter(x => x.game === c.game && x.apiId === d.apiId && (x.list || 'collection') === (c.list || 'collection')), x => x.qty || 1);
+function versionsHTML(c, versions, { review = false, counts = null } = {}) {
   if (!versions.length) return '';
   const best = pricierVersion(c, versions);
   return `<section class="versions">
     ${best && !c.versionOk ? `<div class="v-warn">${icon('info')}<div><b>${t('versionWarnTitle')}</b>
-      <span>${t('versionWarnText').replace('{r}', esc(best.rarity || '')).replace('{n}', esc(best.number)).replace('{p}', money(best.value))}</span></div></div>` : ''}
-    <div class="v-head">${t('otherVersions')}</div>
-    ${versions.map((d, i) => `<div class="v-row">
-      <div class="v-img">${thumbImg(d.thumb || d.image, d.name)}</div>
-      <div class="v-main"><b>${esc(d.name)}</b><span>#${esc(d.number)}${d.setTotal ? '/' + d.setTotal : ''} · ${esc(d.rarity || '—')}</span></div>
-      <div class="v-side"><b>${money(d.value)}</b><button type="button" class="chip sm" data-swap="${i}">${t('thisIsMine')}</button></div>
-    </div>`).join('')}
+      <span>${t('versionWarnText').replace('{r}', esc(best.rarity || '')).replace('{n}', esc(best.number)).replace('{p}', money(best.value))}</span>
+      <button type="button" class="btn ghost" data-swap="${versions.indexOf(best)}">${t('replaceBy')} n° ${esc(best.number)}</button></div></div>` : ''}
+    <h3>${t('otherVersions')}</h3>
+    <div class="vers">${versions.map((d, i) => {
+      const n = altOwned(c, d), k = counts ? counts.get(i) || 0 : n, all = counts ? n + k : n;
+      return `<div class="ver alt ${all ? '' : 'none'}" data-alt="${i}" style="--stack:${copiesShadow(all)}">
+        <div class="ver-top"><span class="ver-img ${finClass(d)} ${rk(d)}">${thumbImg(d.thumb || d.image, d.name)}${rarityMark(d)}</span>
+          <b>n° ${esc(d.number)}</b><span>${money(d.value)}</span><span>${esc(d.rarity || '—')}</span>${counts && n ? `<em>${t('inCollection')} ×${n}</em>` : ''}</div>
+        <div class="stepper sm"><button type="button" data-ad="-1" aria-label="${t('removeOne')} n° ${esc(d.number)}" ${k ? '' : 'disabled'}>${icon('minus')}</button><output>${k}</output><button type="button" data-ad="1" aria-label="${t('addOne')} n° ${esc(d.number)}">${icon('plus')}</button></div>
+      </div>`;
+    }).join('')}</div>
+    <label class="fin-fix">${t('wrongNumber')} <select data-swapsel><option value="">—</option>${versions.map((d, i) => `<option value="${i}">n° ${esc(d.number)}, ${esc(d.rarity || '—')}</option>`).join('')}</select></label>
     ${best && !c.versionOk && review ? `<button type="button" class="btn ghost block" data-confirm>${icon('check')}${t('keepThisVersion')}</button>` : ''}
   </section>`;
+}
+// Ajoute n exemplaires d'une autre version (fiche complète d), dans sa finition par défaut
+async function addVersionCopy(d, n, { list = 'collection', condition = 'NM' } = {}) {
+  const x = { uid: newId(), ...d, qty: n, condition, list, purchase: null, addedAt: Date.now(), photo: null, history: [], variant: defaultVariant(d) };
+  delete x.value; delete x.official; delete x.fallback;
+  const f = d.finishes?.find(y => y.key === x.variant) || d.finishes?.[0];
+  if (f && d.game === 'pokemon') { setFinish(x, f, d.pricingRaw); x.finishes = lightFinishes(d.finishes); }
+  const same = S.cards.find(y => y.game === x.game && y.apiId === x.apiId && finKey(y) === finKey(x) && (y.list || 'collection') === list && y.condition === condition && !y.grade);
+  if (same) { same.qty = (same.qty || 1) + n; await saveCard(same); } else { pushHistory(x); await saveCard(x); }
 }
 
 // ---------------------------------------------------------------- VERSIONS (normale, holo, reverse…)
@@ -1826,6 +1843,7 @@ async function openAdd(r, { photo, list, finish } = {}) {
 
   const owned = () => S.cards.find(x => x.game === c.game && x.apiId === c.apiId && (x.variant || 'normal') === c.variant && x.condition === c.condition && (x.list || 'collection') === c.list && normNum(x.number) === normNum(c.number) && (c.game !== 'yugioh' || x.rarity === c.rarity));
   let pricierFlag = false; // une version plus chère existe et l'utilisateur garde celle-ci
+  let alts = []; const altCounts = new Map(); // autres versions de la série et quantités à ajouter
   const render = () => {
     body.innerHTML = `
     <div class="detail-head">
@@ -1886,22 +1904,36 @@ async function openAdd(r, { photo, list, finish } = {}) {
     // Autres versions de cette carte dans la série (pour éviter de garder la version la moins chère par erreur)
     otherVersions(c).then(vs => {
       if (!body.isConnected || !vs.length) return;
+      alts = vs;
       $('#price', body).innerHTML = priceHTML(c); // le prix peut changer (produit Cardmarket partagé)
       drawFinishes(); refreshOwned();
       pricierFlag = !!pricierVersion(c, vs) && !c.versionOk;
       if (!pricierFlag) c.versionOk = true;
       const box = $('#versions', body);
-      box.innerHTML = versionsHTML(c, vs);
-      box.onclick = e => {
-        const s = e.target.closest('[data-swap]');
-        if (!s) return;
+      const draw = () => keepFinishes(box, versionsHTML(c, vs, { counts: altCounts }));
+      draw();
+      // remplace la carte à ajouter par une autre version (mauvais numéro lu au scan)
+      const swap = i => {
         const prev = { ...c };
         if (finishes) Object.assign(prev, { finishes, pricingRaw: base });
-        swapVersion(c, vs[+s.dataset.swap]);
-        versionsCache.set(`${c.game}|${c.apiId}|${c.lang}`, Promise.resolve([{ ...prev, value: nmValue(prev) }, ...vs.filter((_, i) => i !== +s.dataset.swap)].sort((a, b) => (b.value || 0) - (a.value || 0))));
-        initFinishes(vs[+s.dataset.swap]);
+        swapVersion(c, vs[i]);
+        versionsCache.set(`${c.game}|${c.apiId}|${c.lang}`, Promise.resolve([{ ...prev, value: nmValue(prev) }, ...vs.filter((_, j) => j !== i)].sort((a, b) => (b.value || 0) - (a.value || 0))));
+        altCounts.clear();
+        initFinishes(vs[i]);
         render();
         body.scrollTo({ top: 0, behavior: 'smooth' });
+      };
+      $('[data-swapsel]', box)?.addEventListener('change', e => { if (e.target.value !== '') swap(+e.target.value); });
+      box.onclick = e => {
+        const s = e.target.closest('[data-swap]');
+        if (s) return swap(+s.dataset.swap);
+        const b = e.target.closest('[data-ad]'), v = e.target.closest('[data-alt]');
+        if (!b || !v) return;
+        const i = +v.dataset.alt;
+        altCounts.set(i, Math.max(0, (altCounts.get(i) || 0) + +b.dataset.ad));
+        navigator.vibrate?.(8);
+        draw(); refreshOwned();
+        $('[data-swapsel]', box)?.addEventListener('change', e2 => { if (e2.target.value !== '') swap(+e2.target.value); });
       };
     }).catch(() => {});
   };
@@ -1910,9 +1942,10 @@ async function openAdd(r, { photo, list, finish } = {}) {
     keepFinishes($('#finishes', body), finishRows(c, finishes, base, { counts }));
   };
   const refreshOwned = () => {
-    if (finishes) {
-      const n = sum([...counts.values()], x => x), btn = $('#add-btn', body);
-      const total = sum(finishes, f => (counts.get(f.key) || 0) * (finishValue(c, f, base) || 0));
+    const altN = sum([...altCounts.values()], x => x), altTotal = sum([...altCounts], ([i, k]) => k * (alts[i]?.value || 0));
+    if (finishes || altN) {
+      const n = (finishes ? sum([...counts.values()], x => x) : c.qty || 1) + altN, btn = $('#add-btn', body);
+      const total = (finishes ? sum(finishes, f => (counts.get(f.key) || 0) * (finishValue(c, f, base) || 0)) : (c.qty || 1) * (unitValue(c) || 0)) + altTotal;
       btn.disabled = !n;
       $('span', btn).textContent = !n ? t('chooseFinish') : `${t(c.list === 'wishlist' ? 'addWish' : 'add')}${n > 1 ? ` (${n})` : ''} · ${money(total)}`;
       return;
@@ -1925,6 +1958,8 @@ async function openAdd(r, { photo, list, finish } = {}) {
   const add = async () => {
     const progressOf = () => (c.list === 'wishlist' ? null : groupSets(S.cards.filter(inCollection)).find(g => g.key === setKey(c)));
     const before = progressOf();
+    // autres versions choisies dans la série : chacune devient une carte à part
+    for (const [i, k] of altCounts) if (k && alts[i]) await addVersionCopy(alts[i], k, { list: c.list, condition: c.condition });
     if (finishes) {
       let first = true;
       for (const f of finishes) {
@@ -2126,9 +2161,44 @@ function openCard(id, { review = false } = {}) {
       const box = $('#versions', body);
       $('#price', body).innerHTML = priceHTML(c); // le prix peut changer (produit Cardmarket partagé)
       saveCard(c);
-      const draw = () => { box.innerHTML = versionsHTML(c, vs, { review: true }); };
+      const swap = async i => {
+          swapVersion(c, vs[i]);
+          await saveCard(c); snapshotValue(); dirty = true;
+          clearVersionFlag(c.uid);
+          versionsCache.delete(`${c.game}|${c.apiId}|${c.lang}`);
+          toast(`${icon('check')} ${t('versionChanged')} #${esc(c.number)} · ${money(unitValue(c))}`, 'ok');
+          fill();
+          body.scrollTo({ top: 0, behavior: 'smooth' });
+      };
+      const draw = () => {
+        keepFinishes(box, versionsHTML(c, vs, { review: true }));
+        $('[data-swapsel]', box)?.addEventListener('change', e => { if (e.target.value !== '') swap(+e.target.value); });
+      };
       draw();
       box.onclick = async e => {
+        // compteur d'une autre version : ajoute ou retire un exemplaire de cette version
+        const ad = e.target.closest('[data-ad]'), v = e.target.closest('[data-alt]');
+        if (ad && v) {
+          const d = vs[+v.dataset.alt];
+          if (ad.dataset.ad === '1') {
+            await addVersionCopy(d, 1, { list: c.list || 'collection' });
+            toast(`${icon('check')} <b>${esc(d.name)}</b> n° ${esc(d.number)} ${t(c.list === 'wishlist' ? 'addedWish' : 'added')}`, 'ok');
+          } else {
+            const list = S.cards.filter(x => x.game === c.game && x.apiId === d.apiId && (x.list || 'collection') === (c.list || 'collection'))
+              .sort((a, b) => (!!a.grade + !!a.notes) - (!!b.grade + !!b.notes));
+            const x = list.find(y => (y.qty || 1) > 1) || list[0];
+            if (!x) return;
+            if ((x.qty || 1) > 1) { x.qty--; await saveCard(x); } else {
+              if (!confirm(t('confirmDelete').replace('{n}', `${x.name} n° ${x.number}`))) return;
+              S.cards = S.cards.filter(y => y !== x);
+              await db.del(x.uid);
+              clearVersionFlag(x.uid);
+            }
+          }
+          snapshotValue(); dirty = true;
+          navigator.vibrate?.(12);
+          return draw();
+        }
         const s = e.target.closest('[data-swap]');
         if (s) {
           const i = +s.dataset.swap;
