@@ -422,6 +422,8 @@ function sortCards(arr) {
   const s = S.settings.sort;
   const by = {
     value: (a, b) => (unitValue(b) || 0) - (unitValue(a) || 0),
+    value_asc: (a, b) => (unitValue(a) ?? Infinity) - (unitValue(b) ?? Infinity),
+    rarity: (a, b) => rarityRank(b) - rarityRank(a) || (unitValue(b) || 0) - (unitValue(a) || 0),
     recent: (a, b) => (b.addedAt || 0) - (a.addedAt || 0),
     name: (a, b) => a.name.localeCompare(b.name),
     set: (a, b) => (a.set || '').localeCompare(b.set || '') || String(a.number).localeCompare(String(b.number), undefined, { numeric: true }),
@@ -446,7 +448,7 @@ function inventoryHTML(items, isCol) {
           `<option value="${f}" ${S.filter.finish === f ? 'selected' : ''}>${t(f === 'special' ? 'specialFinishes' : 'var_' + f)}</option>`).join('')}</select>
       </label>` : ''}
       <label class="chip select">${t('sortBy')}
-        <select id="sort">${['value', 'recent', 'name', 'set', 'trend'].map(s => `<option value="${s}" ${S.settings.sort === s ? 'selected' : ''}>${t('sort_' + s)}</option>`).join('')}</select>
+        <select id="sort">${['value', 'value_asc', 'rarity', 'recent', 'name', 'set', 'trend'].map(s => `<option value="${s}" ${S.settings.sort === s ? 'selected' : ''}>${t('sort_' + s)}</option>`).join('')}</select>
       </label>
     </div>
     <div id="grid"></div>`;
@@ -934,6 +936,8 @@ function renderBinder(box, g) {
       </div>
       <div class="view-swap" id="view-swap"><button data-v="fan" aria-label="${t('viewFan')}">${icon('fan')}</button><button data-v="grid" aria-label="${t('viewGrid')}">${icon('grid')}</button></div>
     </div>
+    <div class="order-row"><label class="chip select">${t('sortBy')}<select id="set-order">${['number', 'value', 'value_asc', 'rarity', 'name', 'recent'].map(o =>
+      `<option value="${o}" ${(S.settings.setOrder || 'number') === o ? 'selected' : ''}>${t('order_' + o)}</option>`).join('')}</select></label></div>
     <div id="set-fan"></div>
     ${g.game === 'pokemon' ? `<label class="master-row"><span><b>${t('masterSet')}</b><em id="master-count">${t('masterSetHelp')}</em></span>
       <span class="switch"><input type="checkbox" id="master" ${S.settings.masterSet ? 'checked' : ''}><span></span></span></label>` : ''}
@@ -983,6 +987,30 @@ function renderBinder(box, g) {
 
   // Même contenu en éventail (la grille reste prête mais masquée : ses images ne se chargent pas)
   const uids = new Map(g.cards.map(c => [c.uid, c]));
+  // Tri du classeur : numéro (ordre de la série), valeur, rareté, nom ou ajout récent.
+  // Les cartes possédées sont classées ; les manquantes (sans prix ni rareté connus) suivent, dans l'ordre des numéros.
+  const applyOrder = () => {
+    const slots = $$(':scope > .slot', out);
+    slots.forEach((el, i) => { if (el.dataset.o == null) el.dataset.o = i; });
+    const order = S.settings.setOrder || 'number';
+    const cardOf = el => uids.get(el.dataset.uid);
+    const copies = el => g.cards.filter(x => slotKey(x) === slotKey(cardOf(el)));
+    const by = {
+      value: (a, b) => (unitValue(cardOf(b)) || 0) - (unitValue(cardOf(a)) || 0),
+      value_asc: (a, b) => (unitValue(cardOf(a)) ?? Infinity) - (unitValue(cardOf(b)) ?? Infinity),
+      rarity: (a, b) => rarityRank(cardOf(b)) - rarityRank(cardOf(a)) || (unitValue(cardOf(b)) || 0) - (unitValue(cardOf(a)) || 0),
+      name: (a, b) => cardOf(a).name.localeCompare(cardOf(b).name),
+      recent: (a, b) => Math.max(...copies(b).map(x => x.addedAt || 0)) - Math.max(...copies(a).map(x => x.addedAt || 0)),
+    }[order];
+    const sorted = slots.slice().sort((a, b) => {
+      if (!by) return a.dataset.o - b.dataset.o;
+      const ma = !a.dataset.uid, mb = !b.dataset.uid;
+      if (ma || mb) return ma - mb || a.dataset.o - b.dataset.o;
+      return by(a, b) || a.dataset.o - b.dataset.o;
+    });
+    const tail = $$(':scope > :not(.slot)', out);
+    out.append(...sorted, ...tail);
+  };
   const drawFan = () => {
     const fanView = S.settings.setView !== 'grid', wrap = $('#set-fan', box);
     $$('#view-swap button', box).forEach(b => b.classList.toggle('on', (b.dataset.v === 'fan') === fanView));
@@ -1004,7 +1032,7 @@ function renderBinder(box, g) {
     });
     if (!items.length) { wrap.innerHTML = `<div class="fan-empty"><p>${t('nothingMissing')}</p></div>`; return; }
     wrap.innerHTML = `<div class="fan"></div><div class="cap"></div>${items.length > 4 ? `<input class="fan-range" type="range" min="0" max="${items.length - 1}" aria-label="${t('browseSet')}">` : ''}`;
-    const range = $('.fan-range', wrap), place = `${g.key}|${m}|${master()}`;
+    const range = $('.fan-range', wrap), place = `${g.key}|${m}|${master()}|${S.settings.setOrder || 'number'}`;
     let start = S.setAt?.place === place ? S.setAt.k : Math.min(2, items.length >> 1);
     if (S.setAt?.place !== place && m === 'owned') start = items.reduce((b, x, i) => ((unitValue(x.c) || 0) > (unitValue(items[b].c) || 0) ? i : b), 0);
     const tap = it => (it.uid ? openCard(it.uid) : openAdd(it.r, { finish: it.fin }));
@@ -1039,6 +1067,7 @@ function renderBinder(box, g) {
   // 1) tout de suite : les cartes possédées
   out.innerHTML = ownedSorted().map(cs => ownedSlot(cs)).join('')
     + `<div class="binder-wait"><div class="spinner"></div><p class="muted">${t('binderLoading')}</p></div>`;
+  applyOrder();
   setMode(S.binderMode || 'all');
 
   // 2) dès que la liste de la série arrive : le classeur complet (possédées + manquantes), dans l'ordre
@@ -1071,6 +1100,7 @@ function renderBinder(box, g) {
     // cartes possédées absentes de la liste officielle (numérotation différente, promo…)
     const extra = ownedSorted().filter(cs => !seen.has(slotKey(cs[0]))).map(cs => ownedSlot(cs)).join('');
     out.innerHTML = html + extra + `<div class="empty small binder-empty" hidden><p>${t('nothingMissing')}</p></div>`;
+    applyOrder();
     setMode(S.binderMode);
   } catch {
     if (!out.isConnected || run !== build) return;
@@ -1088,6 +1118,7 @@ function renderBinder(box, g) {
     if (miss && all) openAdd(all[+miss.dataset.miss], { finish: miss.dataset.fin });
   };
   $$('#binder-mode button', box).forEach(b => b.onclick = () => setMode(b.dataset.m));
+  $('#set-order', box).onchange = e => { S.settings.setOrder = e.target.value; saveSettings(); applyOrder(); drawFan(); };
   $('#view-swap', box).onclick = e => {
     const b = e.target.closest('[data-v]');
     if (!b) return;
