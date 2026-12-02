@@ -238,6 +238,7 @@ body.refreshing #refresh { opacity: 0.5; pointer-events: none; }
 .family b { flex: 1; min-width: 0; font-weight: 600; }
 .family em { font-style: normal; font-size: 14.5px; color: var(--muted); }
 .family .fwd { transform: rotate(180deg); color: var(--accent); }
+.more-sentinel { height: 1px; }
 .binder.ygo .slot { row-gap: 3px; }
 .binder.ygo .slot-img { margin-bottom: 8px; }
 .binder.ygo .slot-num, .binder.ygo .slot-price { grid-column: 1 / -1; white-space: nowrap; }

@@ -35,6 +35,8 @@ export const db = {
   putMany: cards => tx('cards', 'readwrite', s => { cards.forEach(c => s.put(c)); }),
   del: uid => tx('cards', 'readwrite', s => s.delete(uid)),
   clear: () => tx('cards', 'readwrite', s => s.clear()),
+  // remplace toute la collection en une seule opération : en cas d'erreur, rien n'est effacé
+  replaceAll: cards => tx('cards', 'readwrite', s => { s.clear(); cards.forEach(c => s.put(c)); }),
   getMeta: key => tx('meta', 'readonly', s => s.get(key)),
   setMeta: (key, value) => tx('meta', 'readwrite', s => s.put(value, key)),
 };

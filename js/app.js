@@ -463,9 +463,29 @@ function bindInventory(root, items, list) {
       && (!q || `${c.game === 'pokemon' ? finishName(c) : ''} ${c.name} ${c.set} ${c.number} ${c.rarity} ${c.notes || ''}`.toLowerCase().includes(q)));
     sortCards(arr);
     grid.className = S.settings.view === 'grid' ? 'grid' : 'rows';
+    more?.disconnect(); endEl?.remove();
     if (!items.length) grid.innerHTML = emptyHTML(list);
     else if (!arr.length) grid.innerHTML = `<div class="empty small"><p>${t('noMatch')}</p></div>`;
-    else grid.innerHTML = arr.map(S.settings.view === 'grid' ? tileHTML : rowHTML).join('');
+    else drawChunks(arr);
+  };
+  // grandes collections : les cartes sont ajoutées par paquets en approchant du bas de la liste
+  let more = null, endEl = null;
+  const drawChunks = arr => {
+    more?.disconnect(); endEl?.remove();
+    const fn = S.settings.view === 'grid' ? tileHTML : rowHTML, step = 60;
+    let shown = Math.min(step, arr.length);
+    grid.innerHTML = arr.slice(0, shown).map(fn).join('');
+    if (shown >= arr.length) return;
+    const end = endEl = document.createElement('div');
+    end.className = 'more-sentinel';
+    grid.after(end);
+    more = new IntersectionObserver(es => {
+      if (!es[0].isIntersecting || !grid.isConnected) return;
+      grid.insertAdjacentHTML('beforeend', arr.slice(shown, shown + step).map(fn).join(''));
+      shown += step;
+      if (shown >= arr.length) { more.disconnect(); end.remove(); }
+    }, { rootMargin: '800px 0px' });
+    more.observe(end);
   };
   draw();
   grid.addEventListener('click', e => {
@@ -2570,10 +2590,11 @@ async function importFile(e) {
     const data = JSON.parse(await f.text());
     const cards = Array.isArray(data) ? data : data.cards;
     if (!Array.isArray(cards)) throw new Error('format');
-    const merge = S.cards.length ? confirm(t('importMerge')) : true;
-    if (!merge) { await db.clear(); S.cards = []; }
+    // on vérifie le fichier AVANT de toucher à la collection
     const valid = cards.filter(c => c && c.uid && c.game && c.name);
-    await db.putMany(valid);
+    if (!valid.length) throw new Error('vide');
+    const merge = S.cards.length ? confirm(t('importMerge')) : true;
+    if (merge) await db.putMany(valid); else await db.replaceAll(valid);
     S.cards = await db.all();
     if (Array.isArray(data.valueHistory) && !S.valueHistory.length) { S.valueHistory = data.valueHistory; await db.setMeta('valueHistory', S.valueHistory); }
     toast(`${valid.length} ${t('imported')}`, 'ok');
