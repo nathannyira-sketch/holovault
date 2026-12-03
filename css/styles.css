@@ -240,6 +240,7 @@ body.refreshing #refresh { opacity: 0.5; pointer-events: none; }
 .family .fwd { transform: rotate(180deg); color: var(--accent); }
 .more-sentinel { height: 1px; }
 .order-row { display: flex; justify-content: flex-start; margin: 2px 0 10px; }
+.set-pct { font-style: normal; color: var(--accent); margin-left: 6px; }
 /* ajout : collection ou envies, sans descendre */
 .add-row { display: flex; gap: 8px; }
 .add-row .btn.primary { flex: 1; min-width: 0; }

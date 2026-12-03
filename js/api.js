@@ -724,6 +724,11 @@ export async function fetchRate() {
 // =============== LISTES DE SÉRIES (menu déroulant) ===============
 // Renvoie [{ id, name, total, group }] du plus récent au plus ancien
 const setListCache = {};
+// Total complet de chaque série Pokémon (cartes secrètes comprises : 141 pour Règne Delta, et non 103),
+// gardé sur l'appareil pour l'afficher tout de suite au prochain lancement
+const FULL_KEY = 'hv-full-totals';
+const fullTotals = (() => { try { return JSON.parse(localStorage.getItem(FULL_KEY)) || {}; } catch { return {}; } })();
+export const fullTotal = id => fullTotals[id] || null;
 export function listSets(game, lang = 'fr') {
   const key = `${game}|${lang}`;
   if (setListCache[key]) return setListCache[key];
@@ -738,6 +743,8 @@ export function listSets(game, lang = 'fr') {
         serieIndex(), loadExtras(),
       ]);
       if (!local) throw new Error('no sets');
+      [...(en || []), ...local].forEach(s => { if (s.cardCount?.total && !isPromoSet(s.id)) fullTotals[s.id] = s.cardCount.total; });
+      try { localStorage.setItem(FULL_KEY, JSON.stringify(fullTotals)); } catch { /* stockage plein ou bloqué */ }
       const serieName = Object.fromEntries((series || []).map(s => [s.id, s.name]));
       const ids = new Set(local.map(s => s.id));
       // Séries qui n'existent qu'en anglais dans la base : ajoutées et signalées « (EN) »
@@ -745,7 +752,7 @@ export function listSets(game, lang = 'fr') {
       const info = s => index.sets[s.id] || { serie: 'misc', order: -1 };
       const list = all.filter(s => info(s).serie !== 'tcgp') // Pokémon TCG Pocket : jeu mobile, pas de cartes physiques
         .map(s => ({
-          id: s.id, name: s.name, total: s.cardCount?.official || s.cardCount?.total,
+          id: s.id, name: s.name, total: s.cardCount?.official || s.cardCount?.total, full: s.cardCount?.total || null,
           logo: s.logo ? `${s.logo}.webp` : null, promo: isPromoSet(s.id), order: info(s).order,
           group: serieName[info(s).serie] || index.names[info(s).serie] || info(s).serie,
         }))

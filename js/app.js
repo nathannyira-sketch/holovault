@@ -1,5 +1,5 @@
 import { db } from './db.js';
-import { providers, market, fetchRate, marketLinks, GAMES, listSets, correctNames, warmDictionary, setCards, normNum, setRate, isPromoSet, cardFinishes, reprintsOf, SET_FAMILY, ygoKey, ygoVersions, ygoCodeFor, ygoPrice, ygoPricesReady, ygoBogus, YGO_EXT, PLAYABLE } from './api.js';
+import { providers, market, fetchRate, marketLinks, GAMES, listSets, fullTotal, correctNames, warmDictionary, setCards, normNum, setRate, isPromoSet, cardFinishes, reprintsOf, SET_FAMILY, ygoKey, ygoVersions, ygoCodeFor, ygoPrice, ygoPricesReady, ygoBogus, YGO_EXT, PLAYABLE } from './api.js';
 import { identify } from './identify.js';
 import { warmCatalog, loadCatalog, ygoName } from './catalog.js';
 import { RATIO } from './rectify.js';
@@ -547,6 +547,9 @@ function groupSets(items) {
     g.unique = nums.size;
     g.mainOwned = promo || g.game === 'yugioh' ? Math.min(g.unique, g.total || g.unique) : g.total ? [...nums].filter(n => /^\d+$/.test(n) && +n >= 1 && +n <= g.total).length : g.unique;
     g.extra = g.unique - g.mainOwned; // cartes « secrètes » au-delà du total officiel
+    // Pokémon : le total complet (secrètes comprises) quand on le connaît ; toutes les cartes possédées comptent alors
+    const full = g.game === 'pokemon' && !promo && fullTotal(g.setId);
+    if (full) { g.total = Math.max(full, g.total || 0); g.mainOwned = Math.min(g.unique, g.total); g.extra = 0; }
     g.pct = g.total ? Math.min(1, g.mainOwned / g.total) : null;
     g.last = Math.max(...g.cards.map(c => c.addedAt || 0));
     const byValue = [...g.cards].sort((a, b) => (unitValue(b) || 0) - (unitValue(a) || 0));
@@ -557,7 +560,8 @@ function groupSets(items) {
 
 // Complète logos / totaux manquants (MTG, Yu-Gi-Oh!, anciennes fiches) puis redessine
 async function enrichSets(groups, onDone) {
-  const missing = groups.filter(g => (!g.logo || !g.total) && !setMeta[g.key]);
+  const needFull = g => g.game === 'pokemon' && g.setId && !isPromoSet(g.setId) && !fullTotal(g.setId);
+  const missing = groups.filter(g => (!g.logo || !g.total || needFull(g)) && !setMeta[g.key]);
   if (!missing.length) return;
   const games = [...new Set(missing.map(g => g.game))];
   await Promise.all(games.map(async game => {
@@ -653,8 +657,10 @@ function pileHTML(g, messy = true) {
   return `<span class="pile" style="--stack:${stackShadow(1.3 * Math.sqrt(Math.max(0, g.count - 1)))}">${under(b, -7)}${under(c, 6)}<span class="pile-img top ${rk(a)}">${thumbImg(cardSrc(a), a.name)}${rarityMark(a)}</span></span>
     <span class="pile-name">${esc(g.name)}</span>
     <span class="progress"><i style="width:${(g.pct ?? 0) * 100}%"></i></span>
-    <span class="pile-meta">${g.pct === 1 ? `${icon('check')}${t('completeBadge')}` : g.total ? `${g.mainOwned} ${t('of')} ${g.total}` : `${g.unique} ${t('cards')}`}</span>`;
+    <span class="pile-meta">${g.pct === 1 ? `${icon('check')}${t('completeBadge')}` : g.total ? `${g.mainOwned}/${g.total} · ${pctText(g)}` : `${g.unique} ${t('cards')}`}</span>`;
 }
+// Pourcentage d'obtention : arrondi vers le bas (100 % seulement si complète), au moins 1 % dès la première carte
+const pctText = g => `${g.mainOwned ? Math.max(1, Math.floor(g.pct * 100)) : 0} %`;
 
 // ---------- éventail : glisser pour parcourir, toucher la carte du centre pour l'ouvrir
 // items : [{ thumb, hi, name, missing }]. Seules les quelques cartes visibles existent dans la page.
@@ -893,8 +899,8 @@ async function emptySet(key) {
   if (game !== 'pokemon') return null;
   const s = (await listSets(game, S.settings.cardLang).catch(() => [])).find(x => x.id === id);
   return s && {
-    key, game, setId: id, set: s.name.replace(/ \(EN\)$/, ''), name: s.name.replace(/ \(EN\)$/, ''), logo: s.logo, total: s.total || null, lang: S.settings.cardLang,
-    cards: [], value: 0, count: 0, unique: 0, mainOwned: 0, extra: 0, pct: s.total ? 0 : null, last: 0, top: [],
+    key, game, setId: id, set: s.name.replace(/ \(EN\)$/, ''), name: s.name.replace(/ \(EN\)$/, ''), logo: s.logo, total: s.full || s.total || null, lang: S.settings.cardLang,
+    cards: [], value: 0, count: 0, unique: 0, mainOwned: 0, extra: 0, pct: s.full || s.total ? 0 : null, last: 0, top: [],
   };
 }
 function renderSet() {
@@ -924,7 +930,7 @@ function renderBinder(box, g) {
       ${g.logo ? `<img src="${esc(g.logo)}" alt="" onerror="this.remove()">` : ''}
     </header>
     <div class="set-sum">
-      <div><b>${g.total ? `${g.mainOwned} ${t('of')} ${g.total}${g.extra > 0 ? `, +${g.extra} ${t('secret')}` : ''}` : `${g.unique} ${t('cards')}`}</b><strong>${money(g.value)}</strong></div>
+      <div><b>${g.total ? `${g.mainOwned} ${t('of')} ${g.total}${g.extra > 0 ? `, +${g.extra} ${t('secret')}` : ''}` : `${g.unique} ${t('cards')}`}${g.pct != null ? ` <em class="set-pct">${pctText(g)}</em>` : ''}</b><strong>${money(g.value)}</strong></div>
       ${g.pct != null ? `<span class="progress"><i style="width:${g.pct * 100}%"></i></span>` : ''}
       ${g.pct === 1 ? `<span class="set-done">${icon('check')}${t('setComplete')}</span>` : missingCount ? `<span>${missingCount} ${t('missing')}</span>` : ''}
     </div>
@@ -1134,7 +1140,7 @@ function renderBinder(box, g) {
     (mine ? Promise.resolve(mine) : emptySet(key)).then(s => {
       if (!s || !fam.isConnected) return;
       $('#family-name', fam).textContent = s.name;
-      $('#family-count', fam).textContent = s.total ? `${s.mainOwned} ${t('of')} ${s.total}` : `${s.unique} ${t('cards')}`;
+      $('#family-count', fam).textContent = s.total ? `${s.mainOwned}/${s.total} · ${pctText(s)}` : `${s.unique} ${t('cards')}`;
     });
     fam.onclick = e => { e.preventDefault(); openSet(key); };
   }
@@ -2467,7 +2473,7 @@ function renderStats() {
   // Progression des séries (Pokémon)
   const sets = {};
   col.filter(c => c.game === 'pokemon' && c.setTotal && !isPromoSet(c.setId)).forEach(c => {
-    const s = sets[c.setId] || (sets[c.setId] = { name: c.set, total: c.setTotal, logo: c.setLogo, nums: new Set() });
+    const s = sets[c.setId] || (sets[c.setId] = { name: c.set, total: fullTotal(c.setId) || c.setTotal, logo: c.setLogo, nums: new Set() });
     s.nums.add(String(c.number).replace(/^0+/, ''));
   });
   const setList = Object.values(sets).sort((a, b) => b.nums.size / b.total - a.nums.size / a.total).slice(0, 12);
@@ -2523,7 +2529,7 @@ function renderStats() {
       <div class="panel-head"><h3>${t('setProgress')}</h3></div>
       <div class="sets">${setList.map(s => {
         const p = Math.min(1, s.nums.size / s.total);
-        return `<div class="set-row"><div class="set-name">${s.logo ? `<img src="${esc(s.logo)}" alt="" loading="lazy" onerror="this.remove()">` : ''}<span>${esc(s.name)}</span><b>${s.nums.size}/${s.total}</b></div>
+        return `<div class="set-row"><div class="set-name">${s.logo ? `<img src="${esc(s.logo)}" alt="" loading="lazy" onerror="this.remove()">` : ''}<span>${esc(s.name)}</span><b>${s.nums.size}/${s.total} · ${Math.max(1, Math.floor(p * 100))} %</b></div>
           <div class="progress"><div style="width:${p * 100}%"></div></div></div>`;
       }).join('')}</div>
     </section>` : ''}
