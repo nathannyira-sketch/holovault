@@ -514,6 +514,16 @@ body.refreshing #refresh { opacity: 0.5; pointer-events: none; }
 .price-grid span { font-size: 14px; color: var(--muted); }
 .price-grid b { font-size: 16px; }
 .price-grid em { font-size: 14px; color: var(--muted); font-style: normal; }
+/* offre FR relevée à la main */
+.fr-offer { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.fr-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.fr-head > div { display: flex; flex-direction: column; min-width: 0; }
+.fr-head span { font-size: 13px; color: var(--muted); }
+.fr-head .chip { flex: none; }
+.fr-row { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+.fr-row input { width: 112px; flex: none; font-size: 18px; font-weight: 600; color: var(--accent); }
+.fr-row span { color: var(--muted); }
+.fr-row em { font-size: 13px; color: var(--muted); font-style: normal; min-width: 0; }
 
 /* ---------- versions d'une carte ---------- */
 .versions { margin-bottom: 20px; }

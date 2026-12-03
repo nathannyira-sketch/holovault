@@ -1,5 +1,5 @@
 import { db } from './db.js';
-import { providers, market, fetchRate, marketLinks, GAMES, listSets, fullTotal, correctNames, warmDictionary, setCards, normNum, setRate, isPromoSet, cardFinishes, reprintsOf, SET_FAMILY, ygoKey, ygoVersions, ygoCodeFor, ygoPrice, ygoPricesReady, ygoBogus, YGO_EXT, PLAYABLE } from './api.js';
+import { providers, market, fetchRate, marketLinks, cmOfferUrl, GAMES, listSets, fullTotal, correctNames, warmDictionary, setCards, normNum, setRate, isPromoSet, cardFinishes, reprintsOf, SET_FAMILY, ygoKey, ygoVersions, ygoCodeFor, ygoPrice, ygoPricesReady, ygoBogus, YGO_EXT, PLAYABLE } from './api.js';
 import { identify } from './identify.js';
 import { warmCatalog, loadCatalog, ygoName } from './catalog.js';
 import { RATIO } from './rectify.js';
@@ -1713,8 +1713,27 @@ function priceHTML(c) {
       ${m.ebay != null ? `<div><span>eBay</span><b>${money(m.ebay, 'USD')}</b><em>${t('marketPrice')}</em></div>` : ''}
       ${m.eur == null && m.usd == null ? `<div class="wide"><span>${t(m.exact ? 'noRecentSale' : 'noPrice')}</span></div>` : ''}
     </div>
+    ${frOfferHTML(c)}
     ${c.game === 'yugioh' ? `<p class="ygo-note">${t(m.exact ? 'ygoExactNote' : 'ygoSharedNote')}${m.exact && m.edition ? ` ${t('ygoEd_' + m.edition)}` : ''}${m.altArt ? ` ${t('altArtNote')}` : ''}</p>` : ''}
     ${own.length >= 2 ? `<div class="chart-box"><div class="muted small">${t('myHistory')}</div>${lineChart(own.slice(-30).map(p => ({ v: p.v })), { color: '#d9b56c', fmt: x => money(x) })}</div>` : ''}
+  </div>`;
+}
+
+// Offre FR relevée à la main sur Cardmarket (vendeur de confiance, carte en français).
+// Aucune source publique ne donne ce prix : on le note, il s'affiche à côté sans changer la valeur de la collection.
+const frOfferOf = c => (c.frOffer && c.frOffer.key === finKey(c) ? c.frOffer : null);
+function relDays(at) {
+  const d = Math.floor((Date.now() - at) / 864e5);
+  return d <= 0 ? t('frToday') : d === 1 ? t('frYesterday') : t('frDaysAgo').replace('{n}', d);
+}
+function frOfferHTML(c) {
+  if (!S.cards.includes(c)) return ''; // aperçu d'une autre version : rien à noter
+  const fr = frOfferOf(c);
+  return `<div class="fr-offer">
+    <div class="fr-head"><div><b>${t('frOfferTitle')}</b><span>${t('frOfferSub')}</span></div>
+      <a class="chip" href="${esc(cmOfferUrl(c))}" target="_blank" rel="noopener">${t('frOfferSee')}${icon('external')}</a></div>
+    <label class="fr-row"><input id="fr-offer" type="text" inputmode="decimal" autocomplete="off" placeholder="${t('frOfferPh')}" value="${fr ? String(fr.price).replace('.', ',') : ''}"><span>€</span>
+      <em>${fr ? `${t('frNoted')} ${relDays(fr.at)}` : t('frOfferHelp')}</em></label>
   </div>`;
 }
 
@@ -2083,6 +2102,15 @@ function openCard(id, { review = false } = {}) {
   if (!c) return;
   let dirty = false; // on ne redessine la page à la fermeture que si la carte a changé
   const body = openSheet('', { cls: 'tall', onClose: () => { if (dirty && S.route !== 'scan') rerender(); } });
+  body.addEventListener('change', async e => {
+    if (e.target.id !== 'fr-offer') return;
+    const v = parseFloat(String(e.target.value).replace(/\s/g, '').replace(',', '.'));
+    if (v > 0) c.frOffer = { key: finKey(c), price: Math.round(v * 100) / 100, at: Date.now() };
+    else delete c.frOffer;
+    await saveCard(c); dirty = true;
+    $('#price', body).innerHTML = priceHTML(c);
+    if (v > 0) toast(`${icon('check')} ${t('frOfferTitle')} : ${money(c.frOffer.price, 'EUR')}`, 'ok');
+  });
   const fill = () => {
     const links = marketLinks(c);
     body.innerHTML = `

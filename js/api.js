@@ -895,6 +895,11 @@ export async function correctNames(game, lang, words, setId) {
   return out.filter(o => !seen.has(fold(o.query)) && seen.add(fold(o.query)));
 }
 
+// Offres Cardmarket de la carte, filtrées sur les cartes en français (language=2)
+export function cmOfferUrl(card) {
+  const cmGame = { pokemon: 'Pokemon', mtg: 'Magic', yugioh: 'YuGiOh' }[card.game];
+  return `https://www.cardmarket.com/fr/${cmGame}/Products/Search?searchString=${encodeURIComponent(card.name)}&language=2`;
+}
 export function marketLinks(card) {
   const name = encodeURIComponent(card.name);
   const full = encodeURIComponent(`${card.name} ${card.number || ''}`.trim());
