@@ -346,6 +346,12 @@ body.refreshing #refresh { opacity: 0.5; pointer-events: none; }
 .tile-price b { font-size: 15px; }
 
 .rows { display: flex; flex-direction: column; gap: 8px; }
+/* envies rangées par série */
+.inv-group { grid-column: 1 / -1; display: flex; align-items: baseline; gap: 10px; width: 100%; text-align: left; padding: 14px 0 6px; border-bottom: 1px solid var(--line); }
+.inv-group:first-child { padding-top: 2px; }
+.inv-group b { font-size: 16px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inv-group span { font-size: 13px; color: var(--muted); flex: none; }
+.inv-group .ic { margin-left: auto; align-self: center; color: var(--accent); width: 16px; height: 16px; flex: none; transform: scaleX(-1); }
 .row { display: flex; align-items: center; gap: 12px; padding: 10px; border-radius: 14px; background: var(--surface); text-align: left; animation: rise 0.35s both; }
 .row-img { width: 54px; flex: none; border-radius: 6px; }
 .row-main { flex: 1; min-width: 0; }

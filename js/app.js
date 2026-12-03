@@ -432,6 +432,17 @@ function sortCards(arr) {
   return arr.sort(by);
 }
 
+// Envies rangées par série (réglage retenu, activé par défaut)
+const bySet = () => S.settings.wishBySet !== false;
+// Cartes triées → une rubrique par série, dans l'ordre où la série apparaît pour le tri choisi
+function groupBySet(arr) {
+  const m = new Map();
+  arr.forEach(c => { const k = setKey(c); if (!m.has(k)) m.set(k, []); m.get(k).push(c); });
+  return [...m.entries()].flatMap(([key, cs]) => [{ head: true, key, game: cs[0].game, name: cs[0].set || '—', n: sum(cs, c => c.qty || 1), value: sum(cs, c => lineValue(c)) }, ...cs]);
+}
+const groupHeadHTML = h => `<${h.game === 'pokemon' ? `button type="button" data-set="${esc(h.key)}"` : 'div'} class="inv-group">
+  <b>${esc(h.name)}</b><span>${h.n} ${t(h.n > 1 ? 'cards' : 'card')} · ${money(h.value)}</span>${h.game === 'pokemon' ? icon('back', 'fwd') : ''}</${h.game === 'pokemon' ? 'button' : 'div'}>`;
+
 // ---------- inventaire (liste filtrable) : utilisé par « Toutes mes cartes » et la liste d'envies
 function inventoryHTML(items, isCol) {
   if (!items.length) return '<div id="grid"></div>';
@@ -442,7 +453,8 @@ function inventoryHTML(items, isCol) {
     </div>
     <div class="chips">
 
-      ${isCol ? `<button class="chip ${S.filter.dupes ? 'on' : ''}" id="dupes">${icon('copy')}${t('duplicates')}</button>` : ''}
+      ${isCol ? `<button class="chip ${S.filter.dupes ? 'on' : ''}" id="dupes">${icon('copy')}${t('duplicates')}</button>`
+        : `<button class="chip ${bySet() ? 'on' : ''}" id="by-set">${icon('cards')}${t('bySet')}</button>`}
       ${items.some(c => c.game === 'pokemon') ? `<label class="chip select ${S.filter.finish ? 'on' : ''}">${t('finish')}
         <select id="finish"><option value="">${t('allFinishes')}</option>${['normal', 'holo', 'reverse', 'first', 'special'].map(f =>
           `<option value="${f}" ${S.filter.finish === f ? 'selected' : ''}>${t(f === 'special' ? 'specialFinishes' : 'var_' + f)}</option>`).join('')}</select>
@@ -468,13 +480,14 @@ function bindInventory(root, items, list) {
     more?.disconnect(); endEl?.remove();
     if (!items.length) grid.innerHTML = emptyHTML(list);
     else if (!arr.length) grid.innerHTML = `<div class="empty small"><p>${t('noMatch')}</p></div>`;
-    else drawChunks(arr);
+    else drawChunks(!isCol && bySet() ? groupBySet(arr) : arr);
   };
   // grandes collections : les cartes sont ajoutées par paquets en approchant du bas de la liste
   let more = null, endEl = null;
   const drawChunks = arr => {
     more?.disconnect(); endEl?.remove();
-    const fn = S.settings.view === 'grid' ? tileHTML : rowHTML, step = 60;
+    const card = S.settings.view === 'grid' ? tileHTML : rowHTML, step = 60;
+    const fn = x => (x.head ? groupHeadHTML(x) : card(x));
     let shown = Math.min(step, arr.length);
     grid.innerHTML = arr.slice(0, shown).map(fn).join('');
     if (shown >= arr.length) return;
@@ -493,11 +506,14 @@ function bindInventory(root, items, list) {
   grid.addEventListener('click', e => {
     const b = e.target.closest('[data-uid]');
     if (b) openCard(b.dataset.uid);
+    const s = e.target.closest('[data-set]');
+    if (s) openSet(s.dataset.set);
     if (e.target.closest('#empty-search')) openSearch({ list });
   });
   $('#q', root)?.addEventListener('input', e => { S.filter.q = e.target.value; draw(); });
 
   $('#dupes', root)?.addEventListener('click', e => { S.filter.dupes = !S.filter.dupes; e.currentTarget.classList.toggle('on', S.filter.dupes); draw(); });
+  $('#by-set', root)?.addEventListener('click', e => { S.settings.wishBySet = !bySet(); saveSettings(); e.currentTarget.classList.toggle('on', bySet()); draw(); });
   $('#finish', root)?.addEventListener('change', e => { S.filter.finish = e.target.value; e.target.parentElement.classList.toggle('on', !!S.filter.finish); draw(); });
   $('#sort', root)?.addEventListener('change', e => { S.settings.sort = e.target.value; saveSettings(); draw(); });
   $('#toggle-view', root)?.addEventListener('click', e => {
