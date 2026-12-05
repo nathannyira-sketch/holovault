@@ -121,7 +121,8 @@ function finClass(c) {
   const type = finType(c), tier = rarityTier(c);
   if (c.variantGroup === 'pattern') return 'foil fin-reverse fin-pattern';
   // Yu-Gi-Oh! : Super Rare = illustration brillante, Ultra et au-delà = toute la carte ; Magic : selon la finition
-  if (c.game === 'yugioh') return tier === 'epic' || tier === 'legend' ? 'foil fin-full' : tier === 'rare' ? 'foil fin-ygo-art' : '';
+  // Yu-Gi-Oh! : un reflet propre à chaque rareté (nom doré, illustration étendue, stries Secret, rayons GMR…)
+  if (c.game === 'yugioh') { const s = ygoStyle(c.rarity); return s ? `foil yr yr-${s}` : ''; }
   if (c.game !== 'pokemon') return type !== 'normal' || /rare|ultra|secret|mythic|foil|star/i.test(c.rarity || '') ? 'foil fin-full' : '';
   if (type === 'reverse') return 'foil fin-reverse';
   if (tier === 'epic' || tier === 'legend') return 'foil fin-full';
@@ -620,6 +621,15 @@ const YGO_ABBR = {
   'platinum secret rare': 'PlSR', 'prismatic secret rare': 'PScR', 'gold rare': 'GUR', 'premium gold rare': 'PGR', 'ultra rare (extended art)': 'UR·EA',
 };
 const PKM_MARKS = ['●', '◆', '★', '★★', '★', '★★★'];
+// Style visuel d'une rareté Yu-Gi-Oh! (classe CSS yr-…) : de la plus précise à la plus générale
+const YGO_STYLES = [
+  ['qcsr', /quarter century/i], ['gmr', /grand master/i], ['star', /starlight/i], ['ghost', /ghost/i],
+  ['plat', /platinum/i], ['prism', /prismatic/i], ['usec', /ultra secret|10000/i], ['coll', /collector/i],
+  ['secret', /secret/i], ['ult', /ultimate/i], ['urea', /extended art/i], ['gold', /gold/i],
+  ['mosaic', /mosaic/i], ['starfoil', /starfoil/i], ['shatter', /shatterfoil/i],
+  ['ur', /ultra|premium/i], ['sr', /super|parallel/i], ['r', /^rare$/i],
+];
+const ygoStyle = r => (YGO_STYLES.find(([, re]) => re.test(r || '')) || [''])[0];
 const rarityCache = new Map();
 function rarityInfo(c) {
   const r = String(c?.rarity || ''), key = `${c?.game}|${r}`;
@@ -635,9 +645,9 @@ const rarityRank = c => rarityInfo(c).rank;
 // Classes d'un visuel de carte : liseré et lueur à partir du rang 3
 const rk = c => (rarityRank(c) >= 3 ? `rk rk${rarityRank(c)}` : '');
 // Symbole de rareté (◆, ★★, UR…) posé sur l'image, à partir du rang 1
-const rarityMark = c => { const i = rarityInfo(c); return i.rank >= 1 && i.mark ? `<span class="rk-mark rk-m${i.rank}" title="${esc(c.rarity)}">${esc(i.mark)}</span>` : ''; };
+const rarityMark = c => { const i = rarityInfo(c); return i.rank >= 1 && i.mark ? `<span class="rk-mark rk-m${i.rank} ${c.game === 'yugioh' ? `yrm-${ygoStyle(c.rarity)}` : ''}" title="${esc(c.rarity)}">${esc(i.mark)}</span>` : ''; };
 // Rareté en toutes lettres, précédée de son symbole
-const rarityText = c => { const i = rarityInfo(c); return c?.rarity ? `${i.rank >= 0 && i.mark ? `<span class="rk-t rk-m${i.rank}">${esc(i.mark)}</span> ` : ''}${esc(c.rarity)}` : ''; };
+const rarityText = c => { const i = rarityInfo(c); return c?.rarity ? `${i.rank >= 0 && i.mark ? `<span class="rk-t rk-m${i.rank} ${c.game === 'yugioh' ? `yrm-${ygoStyle(c.rarity)}` : ''}">${esc(i.mark)}</span> ` : ''}${esc(c.rarity)}` : ''; };
 // compatibilité : reflet sur toute la carte à partir du rang 3
 const rarityTier = c => (rarityRank(c) >= 5 ? 'legend' : rarityRank(c) >= 3 ? 'epic' : rarityRank(c) >= 2 ? 'rare' : '');
 
@@ -961,14 +971,14 @@ function renderBinder(box, g) {
     <div class="order-row"><label class="chip select">${t('sortBy')}<select id="set-order">${['number', 'value', 'value_asc', 'rarity', 'name', 'recent'].map(o =>
       `<option value="${o}" ${(S.settings.setOrder || 'number') === o ? 'selected' : ''}>${t('order_' + o)}</option>`).join('')}</select></label></div>
     <div id="set-fan"></div>
-    ${g.game === 'pokemon' ? `<label class="master-row"><span><b>${t('masterSet')}</b><em id="master-count">${t('masterSetHelp')}</em></span>
+    ${g.game === 'pokemon' || g.game === 'yugioh' ? `<label class="master-row"><span><b>${t('masterSet')}</b><em id="master-count">${t(g.game === 'yugioh' ? 'masterSetHelpYgo' : 'masterSetHelp')}</em></span>
       <span class="switch"><input type="checkbox" id="master" ${S.settings.masterSet ? 'checked' : ''}><span></span></span></label>` : ''}
     <div id="binder" class="binder ${g.game === 'yugioh' ? 'ygo' : ''}"></div>`;
 
   const out = $('#binder', box);
   // Vignette légère : image décodée hors du fil principal, pas d'animation par carte
   const img = (src, alt) => `<div class="ph"></div>${src ? `<img src="${esc(src)}" alt="${esc(alt)}" loading="lazy" decoding="async" onerror="this.remove()">` : ''}`;
-  const master = () => g.game === 'pokemon' && S.settings.masterSet;
+  const master = () => (g.game === 'pokemon' || g.game === 'yugioh') && S.settings.masterSet;
   const keyOf = finKey;
   // Yu-Gi-Oh! : noms des versions possédées (ou de toutes, si la carte manque) et combien il en existe
   const versionText = (cards, versions) => {
@@ -1050,7 +1060,8 @@ function renderBinder(box, g) {
         return { ...fanItem(c), thumb: src || cardSrc(c) || all?.[el.dataset.r]?.thumb, qty: +el.dataset.q || 1, vers: c.game === 'yugioh' ? versionText(owned.get(slotKey(c)), all?.[el.dataset.r]?.versions) : '' };
       }
       const r = all[+el.dataset.miss];
-      return { r, fin: el.dataset.fin, finName: r.versions ? versionText(null, r.versions) : $('.fin-badge', el)?.textContent, thumb: src || r.thumb, hi: bigSrc(null, r.thumb), name: r.name, missing: true };
+      const yv = el.dataset.fin && r.versions?.find(v => v.key === el.dataset.fin);
+      return { r, fin: el.dataset.fin, finName: yv ? yv.label : r.versions ? versionText(null, r.versions) : $('.fin-badge', el)?.textContent, thumb: src || r.thumb, hi: bigSrc(null, r.thumb), name: r.name, missing: true };
     });
     if (!items.length) { wrap.innerHTML = `<div class="fan-empty"><p>${t('nothingMissing')}</p></div>`; return; }
     wrap.innerHTML = `<div class="fan"></div><div class="cap"></div>${items.length > 4 ? `<input class="fan-range" type="range" min="0" max="${items.length - 1}" aria-label="${t('browseSet')}">` : ''}`;
@@ -1077,14 +1088,18 @@ function renderBinder(box, g) {
   };
   let failed = false;
 
-  const missingSlot = (r, i, f) => `<button class="slot missing" data-miss="${i}" ${f ? `data-fin="${esc(f.key)}"` : ''}>
-        <div class="slot-img">${img(r.thumb, r.name)}${f ? slotBadge(f) : ''}<span class="slot-add">+</span></div>
-        <span class="slot-num">#${esc(r.number)}</span><span class="slot-name">${esc(r.name)}</span>${ygoLine(null, r.versions)}
+  // Yu-Gi-Oh! en versions séparées : la case manquante montre le reflet et le symbole de sa rareté
+  const missingSlot = (r, i, f) => {
+    const yv = f && g.game === 'yugioh' ? { game: 'yugioh', rarity: f.rarity } : null;
+    return `<button class="slot missing" data-miss="${i}" ${f ? `data-fin="${esc(f.key)}"` : ''}>
+        <div class="slot-img ${yv ? `${finClass(yv)} ${rk(yv)}` : ''}">${img(r.thumb, r.name)}${yv ? rarityMark(yv) : f ? slotBadge(f) : ''}<span class="slot-add">+</span></div>
+        <span class="slot-num">#${esc(yv ? f.code : r.number)}</span><span class="slot-name">${esc(r.name)}</span>${ygoLine(null, f ? [f] : r.versions)}
       </button>`;
+  };
   let build = 0;
   const draw = async () => {
   const run = ++build, count = $('#master-count', box);
-  if (count) count.textContent = t('masterSetHelp');
+  if (count) count.textContent = t(g.game === 'yugioh' ? 'masterSetHelpYgo' : 'masterSetHelp');
   all = null; failed = false;
   // 1) tout de suite : les cartes possédées
   out.innerHTML = ownedSorted().map(cs => ownedSlot(cs)).join('')
@@ -1096,9 +1111,11 @@ function renderBinder(box, g) {
   try {
     const list = await setCards(g.game, langOf(g), { setId: g.setId, set: g.set });
     // versions séparées : il faut d'abord savoir quelles versions existent pour chaque carte
-    const fins = master() ? await setFinishes(g.setId || g.key, list, (k, total) => {
-      if (run === build && count) count.textContent = `${t('masterLoading')} ${k}/${total}`;
-    }) : null;
+    // (Yu-Gi-Oh! : raretés et codes déjà connus dans la liste de la série)
+    const fins = !master() ? null : g.game === 'yugioh' ? Object.fromEntries(list.map(r => [r.apiId, r.versions || []]))
+      : await setFinishes(g.setId || g.key, list, (k, total) => {
+        if (run === build && count) count.textContent = `${t('masterLoading')} ${k}/${total}`;
+      });
     if (!out.isConnected || run !== build) return;
     all = list;
     const seen = new Set();
@@ -1881,6 +1898,9 @@ async function addVersionCopy(d, n, { list = 'collection', condition = 'NM', fin
   delete x.value; delete x.official; delete x.fallback;
   const f = d.finishes?.find(y => y.key === x.variant) || d.finishes?.[0];
   if (f && d.game === 'pokemon') { setFinish(x, f, d.pricingRaw); x.finishes = lightFinishes(d.finishes); }
+  // Yu-Gi-Oh! : la rareté et le code demandés
+  const yv = d.game === 'yugioh' && finish && ygoVersions(d.printings, d.set).find(v => v.key === finish);
+  if (yv) setFinish(x, yv, d.pricingRaw);
   const same = S.cards.find(y => y.game === x.game && y.apiId === x.apiId && finKey(y) === finKey(x) && (y.list || 'collection') === list && y.condition === condition && !y.grade);
   if (same) { same.qty = (same.qty || 1) + n; await saveCard(same); } else { pushHistory(x); await saveCard(x); }
 }

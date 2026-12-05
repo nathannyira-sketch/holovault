@@ -265,6 +265,68 @@ body.refreshing #refresh { opacity: 0.5; pointer-events: none; }
 .slot.missing .ph { display: none; }
 .slot-add { position: absolute; right: 6px; bottom: 6px; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; background: var(--accent); color: var(--on-accent); font-size: 20px; font-weight: 600; line-height: 1; }
 
+/* ---------- Yu-Gi-Oh! : un reflet par rareté (fixe, sans fusion : fluide sur téléphone) ----------
+   Zones de la carte : nom (haut), illustration (centre), illustration étendue (Extended Art), carte entière */
+.yr {
+  --yr-rainbow: linear-gradient(112deg, #ffb3a0, #ffe89a 20%, #a6f0c8 40%, #ffffff 55%, #9adcf5 75%, #ffb3a0);
+  --yr-goldbar: linear-gradient(90deg, #fff2b0, #d6a640 40%, #fff6c8 60%, #b8862b);
+  --yr-silverbar: linear-gradient(90deg, #ffffff, #b9bcc4 45%, #ffffff 60%, #9ea2aa);
+  --yr-stripes: repeating-linear-gradient(45deg, #ffb3a0 0 3px, #ffe89a 3px 6px, #a6f0c8 6px 9px, #9adcf5 9px 12px, #ffffff 12px 15px);
+  --yr-name: 25% 4.8% / 76% 6.5% no-repeat;
+  --yr-art: 50% 33.6% / 76% 45% no-repeat;
+  --yr-ext: 50% 33% / 90% 52% no-repeat;
+}
+.slot-img.foil.yr::after, .tile-img.foil.yr::after, .ver-img.foil.yr::after { background: var(--yr-bg); opacity: var(--yr-o, 0.4); }
+.holo-card.yr .shine { background: var(--yr-bg); animation: none; mix-blend-mode: normal; filter: none; opacity: calc(var(--yr-o, 0.4) * 1.15 + var(--o) * 0.3); }
+.yr.yr-r { --yr-bg: var(--yr-silverbar) var(--yr-name); --yr-o: 0.5; }
+.yr.yr-sr { --yr-bg: var(--yr-rainbow) var(--yr-art); --yr-o: 0.38; }
+.yr.yr-ur { --yr-bg: var(--yr-goldbar) var(--yr-name), var(--yr-rainbow) var(--yr-art); --yr-o: 0.46; }
+.yr.yr-urea {
+  --yr-bg: var(--yr-goldbar) var(--yr-name), linear-gradient(135deg, transparent 30%, rgba(255, 255, 255, 0.9) 42%, transparent 54%) var(--yr-ext), var(--yr-rainbow) var(--yr-ext);
+  --yr-o: 0.52; --rk-frame: linear-gradient(140deg, #fff3c4, #d6a640 35%, #fff3c4 60%, #a87a2a);
+}
+.yr.yr-secret { --yr-bg: var(--yr-rainbow) var(--yr-name), var(--yr-stripes) var(--yr-art); --yr-o: 0.42; }
+.yr.yr-usec { --yr-bg: var(--yr-stripes); --yr-o: 0.34; }
+.yr.yr-qcsr {
+  --yr-bg: var(--yr-goldbar) var(--yr-name), repeating-linear-gradient(45deg, #fff2b0 0 3px, #d6a640 3px 6px, #a6f0c8 6px 9px, #ffffff 9px 12px) var(--yr-art);
+  --yr-o: 0.5; --rk-frame: linear-gradient(140deg, #fff0c0, #c99a45 30%, #a6f0c8 52%, #9c7330 78%, #f6dc94);
+}
+.yr.yr-plat { --yr-bg: var(--yr-silverbar) var(--yr-name), repeating-linear-gradient(45deg, #ffffff 0 3px, #c9d3de 3px 6px, #9adcf5 6px 9px, #e8edf2 9px 12px) var(--yr-art); --yr-o: 0.5; }
+.yr.yr-prism { --yr-bg: repeating-linear-gradient(45deg, rgba(255, 179, 160, 0.9) 0 2px, transparent 2px 7px), repeating-linear-gradient(-45deg, rgba(154, 220, 245, 0.9) 0 2px, transparent 2px 7px), var(--yr-rainbow) var(--yr-art); --yr-o: 0.45; }
+.yr.yr-ult {
+  --yr-bg: var(--yr-goldbar) var(--yr-name), repeating-linear-gradient(135deg, rgba(255, 240, 200, 0.95) 0 1px, transparent 1px 4px), repeating-linear-gradient(45deg, rgba(120, 90, 50, 0.6) 0 1px, transparent 1px 4px);
+  --yr-o: 0.42; --rk-frame: linear-gradient(140deg, #f0d2a8, #8a5a2b 40%, #e3b77f 65%, #6e4520);
+}
+.yr.yr-ghost {
+  --yr-bg: var(--yr-silverbar) var(--yr-name), linear-gradient(160deg, #ffffff, #dfe9f2 50%, #ffffff) var(--yr-art);
+  --yr-o: 0.62; --rk-frame: linear-gradient(160deg, #ffffff, #cfd8e2 50%, #ffffff);
+}
+.yr.yr-star {
+  --yr-bg: radial-gradient(circle, #fff 0 1px, transparent 1.6px) 0 0 / 11px 13px, repeating-linear-gradient(90deg, #ffb3a0 0 1px, transparent 1px 3px, #a6f0c8 3px 4px, transparent 4px 6px, #9adcf5 6px 7px, transparent 7px 9px, #ffe89a 9px 10px, transparent 10px 12px);
+  --yr-o: 0.36; --rk-frame: linear-gradient(135deg, #ffb3a0, #ffe89a 22%, #a6f0c8 44%, #ffffff 55%, #9adcf5 72%, #ffb3a0);
+}
+.yr.yr-coll { --yr-bg: radial-gradient(circle, #fff 0 0.9px, transparent 1.3px) 0 0 / 5px 5px, var(--yr-rainbow); --yr-o: 0.42; }
+.yr.yr-gmr {
+  --yr-bg: var(--yr-goldbar) var(--yr-name), repeating-conic-gradient(from 0deg at 50% 40%, rgba(255, 231, 160, 0.8) 0 2.5deg, transparent 2.5deg 12deg);
+  --yr-o: 0.32; --rk-frame: linear-gradient(140deg, #fff0c0, #1a1408 25%, #d6a640 50%, #1a1408 75%, #f6dc94);
+}
+.yr.yr-gold { --yr-bg: linear-gradient(130deg, #fff2b0, #c99a45 35%, #fff6c8 55%, #a87a2a); --yr-o: 0.32; }
+.yr.yr-mosaic { --yr-bg: conic-gradient(rgba(255, 255, 255, 0.95) 25%, transparent 0 50%, rgba(166, 240, 200, 0.95) 0 75%, transparent 0) 0 0 / 8px 8px, var(--yr-rainbow) var(--yr-art); --yr-o: 0.42; }
+.yr.yr-starfoil { --yr-bg: radial-gradient(circle, #fff 0 1.2px, transparent 1.8px) 0 0 / 9px 9px, var(--yr-rainbow) var(--yr-art); --yr-o: 0.5; }
+.yr.yr-shatter { --yr-bg: repeating-linear-gradient(70deg, rgba(255, 255, 255, 0.9) 0 1px, transparent 1px 9px), repeating-linear-gradient(-25deg, rgba(154, 220, 245, 0.9) 0 1px, transparent 1px 11px), var(--yr-rainbow) var(--yr-art); --yr-o: 0.45; }
+/* symbole de rareté Yu-Gi-Oh! : sa propre couleur */
+.rk-mark.yrm-ur, span.rk-t.yrm-ur { color: #f6d98a; }
+.rk-mark.yrm-urea, span.rk-t.yrm-urea { color: #191204; background: linear-gradient(140deg, #fff3c4, #d6a640 60%, #fff3c4); }
+.rk-mark.yrm-secret, .rk-mark.yrm-usec, span.rk-t.yrm-secret { color: #191204; background: linear-gradient(112deg, #ffb3a0, #ffe89a 30%, #a6f0c8 60%, #9adcf5); }
+.rk-mark.yrm-qcsr, span.rk-t.yrm-qcsr { color: #191204; background: linear-gradient(112deg, #f6dc94, #c99a45 45%, #a6f0c8); }
+.rk-mark.yrm-plat, span.rk-t.yrm-plat { color: #191b1f; background: linear-gradient(140deg, #ffffff, #c9d3de 60%, #ffffff); }
+.rk-mark.yrm-ult, span.rk-t.yrm-ult { color: #fff1dc; background: linear-gradient(140deg, #8a5a2b, #c48d55 60%, #6e4520); }
+.rk-mark.yrm-ghost, span.rk-t.yrm-ghost { color: #22262b; background: #eef3f8; }
+.rk-mark.yrm-star, span.rk-t.yrm-star { color: #191204; background: linear-gradient(135deg, #ffb3a0, #ffe89a 25%, #a6f0c8 50%, #ffffff 65%, #9adcf5); }
+.rk-mark.yrm-gmr, span.rk-t.yrm-gmr { color: #f6dc94; background: #0c0c0d; box-shadow: inset 0 0 0 1px #d6a640; }
+.rk-mark.yrm-coll, span.rk-t.yrm-coll { color: #191204; background: radial-gradient(circle, rgba(255, 255, 255, 0.7) 0 1px, transparent 1.4px) 0 0 / 4px 4px, linear-gradient(112deg, #ffb3a0, #ffe89a, #a6f0c8, #9adcf5); }
+span.rk-t.yrm-urea, span.rk-t.yrm-secret, span.rk-t.yrm-qcsr, span.rk-t.yrm-plat, span.rk-t.yrm-ult, span.rk-t.yrm-ghost, span.rk-t.yrm-star, span.rk-t.yrm-gmr, span.rk-t.yrm-coll { padding: 0 5px; border-radius: 5px; }
+
 /* ---------- rareté : liseré, lueur et symbole (rien d'animé : fluide sur téléphone) ---------- */
 /* Yu-Gi-Oh! Super Rare : seule l'illustration brille */
 .fin-ygo-art::after, .holo-card.fin-ygo-art .shine { clip-path: inset(18% 12% 32% 12%); }
